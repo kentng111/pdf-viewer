@@ -733,7 +733,7 @@ class MainWindow(QMainWindow):
         self.width_box.setToolTip("線の太さ（四角・円・線・矢印・ペン・距離・面積）")
         for wd in (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0):
             self.width_box.addItem(f"{wd:g} pt", wd)
-        self.width_box.activated.connect(lambda _i: self._set_pref("annot_width", self.width_box.currentData()))
+        self.width_box.activated.connect(lambda _i: self._set_width())
         w.add_row("色", self.color_btn, "太さ", self.width_box)
         # 線・矢印の始点 / 終点の形（新しく描く線と、選択中の線に使う）
         self.le_start_box, self.le_end_box = line_end_combo(0, True), line_end_combo(4, True)
@@ -1260,6 +1260,7 @@ class MainWindow(QMainWindow):
                               else self.statusBar().clearMessage())
         v.message.connect(lambda text: self.statusBar().showMessage(text, 5000))
         v.openFileRequested.connect(self._open_linked_file)
+        v.annotSelected.connect(lambda _k, t=tab, v=v: v is t.active_view and self._sync_annot_controls())
         v.measureScaleNeeded.connect(self.set_measure_scale)
         v.measureCalibrated.connect(self._finish_calibration)
         v.context_menu_hook = self._fill_view_menu
@@ -1803,6 +1804,41 @@ class MainWindow(QMainWindow):
         if sel is not None and self.settings.get("tool") == "hand":
             return sel, tab.edit_tab()
         return None, None
+
+    WIDTH_KINDS = ("rect", "circle", "line", "arrow", "ink", "measure", "measure_area")
+
+    def _set_width(self):
+        v = float(self.width_box.currentData())
+        sel, owner = self._selected_for_edit()
+        if sel is not None and sel.get("kind") in self.WIDTH_KINDS:
+            if owner.doc.update_annot(sel["key"], width=v, desc="線の太さを変更"):
+                owner._after_annot(sel["key"])
+            return
+        self._set_pref("annot_width", v)
+
+    def _sync_annot_controls(self, *_):
+        """手のひらツールで注釈を選んだら、色・太さ・線の種類・透明度の表示をその注釈の値に合わせる
+        （選び直すと、次に描くものの設定に戻る）。"""
+        try:
+            sel, _owner = self._selected_for_edit()
+            if sel is None:
+                self.apply_settings(full=False)
+                return
+            if sel.get("color"):
+                self.color_btn.setIcon(swatch(tuple(sel["color"]), 18))
+            if sel.get("kind") in self.WIDTH_KINDS and sel.get("width"):
+                k = min(range(self.width_box.count()),
+                        key=lambda i: abs(float(self.width_box.itemData(i)) - sel["width"]))
+                self.width_box.setCurrentIndex(k)
+            if sel.get("dash") is not None:
+                self.dash_box.setCurrentIndex(max(0, self.dash_box.findData(int(sel["dash"]))))
+            if sel.get("head") is not None:
+                hs = float(sel["head"])
+                self.head_box.setCurrentIndex(min(range(len(HEAD_SIZES)), key=lambda k: abs(HEAD_SIZES[k] - hs)))
+            tr = round((1 - float(sel.get("opacity") or 1.0)) * 100)
+            self.opacity_box.setCurrentIndex(min(range(len(TRANSPARENCIES)), key=lambda k: abs(TRANSPARENCIES[k] - tr)))
+        except Exception:
+            pass
 
     def _set_dash(self):
         v = self.dash_box.currentData()
