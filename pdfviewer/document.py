@@ -78,7 +78,8 @@ def _source_toc(doc: fitz.Document) -> list[tuple]:
 
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp")
-PAPER_SIZES = {"A4": (595.0, 842.0), "A3": (842.0, 1191.0), "B5": (516.0, 729.0), "Letter": (612.0, 792.0)}
+PAPER_SIZES = {"A4": (595.0, 842.0), "A3": (842.0, 1191.0), "A5": (420.0, 595.0), "B4": (729.0, 1032.0),
+               "B5": (516.0, 729.0), "Letter": (612.0, 792.0)}
 
 
 def is_image(path: str) -> bool:
@@ -168,6 +169,8 @@ class PdfDocument:
         self._annot_seq = 0
         self.show_annots = True       # 注釈を表示するか（A08）
         self._listeners: list[Callable[[], None]] = []
+        # 別の文書から入れたページの元の場所: (ソース番号, ソース内ページ) -> (ファイル名, ページ番号 1始まり)
+        self.origins: dict[tuple[int, int], tuple[str, int]] = {}
         self._size_cache: dict[tuple[int, int], tuple[float, float]] = {}
         self._link_cache: dict[tuple[int, int], list[dict]] = {}
         self._label_cache: dict[tuple[int, int], str] = {}
@@ -190,6 +193,37 @@ class PdfDocument:
         d.pages = [PageRef(src, i) for i in range(d.sources[src].doc.page_count)]
         d.path = None
         return d
+
+    @classmethod
+    def blank(cls, size: tuple[float, float], count: int = 1) -> "PdfDocument":
+        """白紙ページだけの新しい（未保存の）PDF を作る。size=(幅, 高さ) pt。"""
+        tmp = fitz.open()
+        for _ in range(max(1, count)):
+            tmp.new_page(width=size[0], height=size[1])
+        d = cls()
+        src = d._add_doc(tmp, "blank.pdf")
+        d.pages = [PageRef(src, i) for i in range(max(1, count))]
+        d.path = None
+        return d
+
+    def page_origin(self, i: int) -> tuple[str, int, bool]:
+        """ページの元の場所（ファイル名, ページ番号 1始まり, 別の文書から来たか）。"""
+        ref = self.pages[i]
+        o = self.origins.get((ref.src, ref.index))
+        if o:
+            return o[0], o[1], True
+        name = os.path.basename(self.sources[ref.src].path)
+        if name == "blank.pdf":
+            name = "白紙"
+        return name, ref.index + 1, False
+
+    def copy_within(self, indices: Sequence[int], at: int) -> list[int]:
+        """選んだページのコピーを位置 at（0..N）に入れる。"""
+        idx = self._check(indices)
+        at = max(0, min(at, len(self.pages)))
+        refs = [self.pages[i] for i in idx]
+        self._apply(f"{len(refs)} ページコピー", self.pages[:at] + refs + self.pages[at:])
+        return list(range(at, at + len(refs)))
 
     def _add_doc(self, doc: fitz.Document, path: str) -> int:
         """メモリ上で作った PDF をソースとして加える（保存時に一緒に書き出される）。"""
@@ -660,7 +694,7 @@ class PdfDocument:
         return idx
 
     def insert_from(self, other: "PdfDocument", rows: Sequence[int], at: int,
-                    replace: int | None = None) -> list[int]:
+                    replace: int | None = None, track_origin: bool = False) -> list[int]:
         """別の文書（別タブ）のページを、今の見た目のまま（回転・注釈込み）コピーして入れる。
         replace にページ番号を渡すと、そのページを入れたページで置き換える。"""
         rows = list(rows)
@@ -669,6 +703,10 @@ class PdfDocument:
         out = other.build(rows, with_toc=False)
         src = self._add_doc(out, other.path or "copy.pdf")
         refs = [PageRef(src, i) for i in range(len(rows))]
+        if track_origin:      # 元の場所（ファイル名・ページ）を覚える（ページ集め用）
+            for k, r in enumerate(rows):
+                name, no, _f = other.page_origin(r)
+                self.origins[(src, k)] = (name, no)
         return self._put_refs(refs, at, replace, "別のタブから")
 
     def insert_pdf_bytes(self, data: bytes, at: int, replace: int | None = None,

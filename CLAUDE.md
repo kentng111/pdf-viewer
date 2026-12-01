@@ -3,7 +3,14 @@
 PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビューア兼ページ編集アプリ（Python 3.11+ / PySide6 / PyMuPDF）。
 使い方は [README.md](README.md)、経緯と次の予定は [ROADMAP.md](ROADMAP.md)。
 
-## 現在の状況（2026-11-24）
+## 現在の状況（2026-12-01）
+
+- v0.18.0: **「+」タブ・PDF 新規作成・ページ集め**。タブバー右の `DropTabBar.plus` → `MainWindow.open_home_tab`（`StartPage` をもう1つ作って `self._homes[1:]` に持つ。ファイルを開くと `_drop_home_tab`）。
+  `new_pdf` → `NewPdfDialog` → `PdfDocument.blank`。ページ集めは `collect_tab.CollectTab`（列 `CollectColumn` = 1つの `PdfDocument`、`PageList` が独自のドラッグ。
+  ドラッグ元は `PageList.drag_source`、Ctrl = コピー）。元の場所の表示は `PdfDocument.origins` / `page_origin`。`all_tabs()` は `DocumentTab` だけ返す（ホーム・ページ集めは含まない。ページ集めは `collect_tabs()`）。
+  テスト gui32。**実機のマウスドラッグ・「+」の見た目は未確認**
+
+## 以前の状況（2026-11-24）
 
 - v0.17.0: **ページのコピー＆貼り付け**（`DocumentTab.copy_pages` / `paste_pages`。クリップボードに MIME `PAGES_CLIP_MIME` で PDF データ。左のページ一覧に焦点があるときだけ
   `MainWindow._copy` / `_paste_annot` がこちらへ）と **自動更新**（`updater.py` = GitHub Releases の最新版を調べて zip を取り、`swap.ps1` が終了を待って robocopy で入れ替えて再起動。

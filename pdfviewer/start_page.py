@@ -16,6 +16,8 @@ class StartPage(QWidget):
     fileRequested = Signal(str)         # 履歴のファイルをクリック
     removeRequested = Signal(str)       # 履歴から削除
     clearRequested = Signal()
+    newRequested = Signal()             # 「PDF を新規作成」
+    collectRequested = Signal()         # 「ページを集める」
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -41,6 +43,21 @@ class StartPage(QWidget):
         btns.addSpacing(12)
         btns.addWidget(hint)
         btns.addStretch(1)
+        self.new_btn = QPushButton(icon("DocumentNew"), "  PDF を新規作成")
+        self.new_btn.setObjectName("start_open")
+        self.new_btn.clicked.connect(self.newRequested)
+        self.collect_btn = QPushButton(icon("DocumentOpen"), "  ページを集める")
+        self.collect_btn.setObjectName("start_open")
+        self.collect_btn.clicked.connect(self.collectRequested)
+        btns2 = QHBoxLayout()
+        btns2.addWidget(self.new_btn)
+        btns2.addSpacing(12)
+        btns2.addWidget(self.collect_btn)
+        btns2.addSpacing(12)
+        hint2 = QLabel("白紙の PDF を作る / 複数の PDF のページをドラッグで行き来させて集める")
+        hint2.setObjectName("start_hint")
+        btns2.addWidget(hint2)
+        btns2.addStretch(1)
 
         self.recent_label = QLabel("最近使ったファイル")
         f = self.recent_label.font()
@@ -65,6 +82,7 @@ class StartPage(QWidget):
         col.setSpacing(14)
         col.addLayout(head)
         col.addLayout(btns)
+        col.addLayout(btns2)
         col.addSpacing(18)
         col.addWidget(self.recent_label)
         col.addWidget(self.list, 1)

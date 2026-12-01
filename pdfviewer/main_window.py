@@ -32,6 +32,8 @@ from .toolbar import DEFAULT_ITEMS, DEFAULT_STYLES, SEP, ToolbarDialog
 from .settings import Settings
 from .settings_dialog import SettingsDialog
 from .start_page import StartPage
+from .collect_tab import CollectTab
+from .new_pdf_dialog import NewPdfDialog
 from .viewer import PageView
 
 ZOOM_PRESETS = ["幅に合わせる", "余白を除いて幅に合わせる", "ページ全体", "50%", "75%", "100%", "125%",
@@ -100,11 +102,8 @@ class MainWindow(QMainWindow):
         self.tabs.tabCloseRequested.connect(lambda i: self.close_tab(self.tabs.widget(i)))
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
-        self.start = StartPage(self)
-        self.start.openRequested.connect(self.open_dialog)
-        self.start.fileRequested.connect(lambda p: self.open_files([p]))
-        self.start.removeRequested.connect(self._remove_recent)
-        self.start.clearRequested.connect(self._clear_recent)
+        self._homes: list[StartPage] = []          # 「+」で開くホームのタブ（と最初の画面）
+        self.start = self._make_home()
 
         self.stack = QStackedWidget(self)
         self.stack.addWidget(self.start)
@@ -214,6 +213,9 @@ class MainWindow(QMainWindow):
         self.a_mode_page, self.a_mode_grid, self.a_mode_details = (self.mode_actions[k]
                                                                     for k in ("page", "grid", "details"))
         self.a_new_window = self._act("新しいウィンドウ", self.new_window, "Ctrl+N")
+        self.a_new_pdf = self._act("PDF を新規作成...", self.new_pdf, None, None, "新規作成")
+        self.a_collect = self._act("ページを集める", self.open_collect_tab, None, None, "ページ集め")
+        self.a_home_tab = self._act("新しいタブ（ホーム）", self.open_home_tab, "Ctrl+T", None, "ホーム")
         self.a_move_window = self._act("このタブを新しいウィンドウに移す", self.move_tab_to_new_window)
         # ---- 第13段階: 分割表示
         self.a_split_view = self._act("画面を分割（同じ文書の2か所を並べる）", self._toggle_split,
@@ -557,7 +559,8 @@ class MainWindow(QMainWindow):
         export_menu = QMenu("書き出し", self)
         self._fill(export_menu, (self.a_extract, self.a_split, self.a_export_images, self.a_extract_images,
                                  self.a_attachments))
-        self._fill(m, (self.a_open, self.recent_menu, self.a_prev_file, self.a_next_file, None,
+        self._fill(m, (self.a_open, self.a_home_tab, self.a_new_pdf, self.a_collect, self.recent_menu,
+                       self.a_prev_file, self.a_next_file, None,
                        self.a_new_window, self.a_move_window, None,
                        self.a_merge, self.a_from_images, None, self.a_save, self.a_save_as,
                        save_kind_menu, self.a_verify_sig, export_menu, None,
@@ -838,7 +841,8 @@ class MainWindow(QMainWindow):
              ("annot_visible", self.a_annot_visible), ("annot_panel", self.a_annot_panel),
              ("navigator", self.a_navigator), ("palette", self.a_palette), ("compare", self.a_compare),
              ("mode_page", self.a_mode_page), ("mode_grid", self.a_mode_grid),
-             ("mode_details", self.a_mode_details), ("new_window", self.a_new_window),
+             ("mode_details", self.a_mode_details), ("new_window", self.a_new_window), ("new_pdf", self.a_new_pdf),
+             ("collect", self.a_collect), ("home_tab", self.a_home_tab),
              ("move_window", self.a_move_window),
              ("split_view", self.a_split_view), ("split_orient", self.a_split_orient),
              ("split_sync", self.a_split_sync),
@@ -1126,12 +1130,82 @@ class MainWindow(QMainWindow):
             s.set("sidebar_width", tab.sidebar_width())
 
     # ================================================================ タブ
+    def _make_home(self) -> StartPage:
+        h = StartPage(self)
+        h.openRequested.connect(self.open_dialog)
+        h.fileRequested.connect(lambda p: self.open_files([p]))
+        h.removeRequested.connect(self._remove_recent)
+        h.clearRequested.connect(self._clear_recent)
+        h.newRequested.connect(self.new_pdf)
+        h.collectRequested.connect(self.open_collect_tab)
+        self._homes.append(h)
+        return h
+
+    def open_home_tab(self):
+        """「+」: ホーム（ファイルを開く・新規作成・ページ集め・最近のファイル）のタブを開く。"""
+        for i in range(self.tabs.count()):
+            if self.tabs.widget(i) in self._homes[1:]:
+                self.tabs.setCurrentIndex(i)
+                return
+        h = self._make_home()
+        h.set_recent(self.settings.recent_files())
+        i = self.tabs.addTab(h, "ホーム")
+        self.tabs.setCurrentIndex(i)
+        self.stack.setCurrentWidget(self.tabs)
+        self._update_ui()
+
+    def _drop_home_tab(self):
+        """ファイルを開いたら、ホームのタブは閉じる。"""
+        for h in self._homes[1:]:
+            i = self.tabs.indexOf(h)
+            if i >= 0:
+                self.tabs.removeTab(i)
+                self._homes.remove(h)
+                h.deleteLater()
+
+    def new_pdf(self):
+        """白紙の PDF（用紙・向き・枚数を選ぶ）を新しいタブで作る。"""
+        dlg = NewPdfDialog(self)
+        if not dlg.exec():
+            return
+        size, n = dlg.values()
+        tab = self._add_tab(PdfDocument.blank(size, n))
+        self._apply_initial_view(tab)
+        self._update_ui()
+
+    def open_collect_tab(self):
+        """ページ集めのタブを開く（なければ作る）。"""
+        for t in self.collect_tabs():
+            self.tabs.setCurrentWidget(t)
+            self._drop_home_tab()
+            return
+        prev = self.tabs.currentWidget()
+        t = CollectTab(self)
+        t.message.connect(self.statusBar().showMessage)
+        t.stateChanged.connect(lambda t=t: self._on_collect_state(t))
+        i = self.tabs.addTab(t, t.title())
+        self.tabs.setCurrentIndex(i)
+        self.stack.setCurrentWidget(self.tabs)
+        if prev in self._homes[1:]:
+            self._drop_home_tab()
+        self._update_ui()
+
+    def collect_tabs(self) -> list[CollectTab]:
+        return [self.tabs.widget(i) for i in range(self.tabs.count())
+                if isinstance(self.tabs.widget(i), CollectTab)]
+
+    def _on_collect_state(self, t: CollectTab):
+        i = self.tabs.indexOf(t)
+        if i >= 0:
+            self.tabs.setTabText(i, t.title())
+
     def current_tab(self) -> DocumentTab | None:
         w = self.tabs.currentWidget()
         return w if isinstance(w, DocumentTab) else None
 
     def all_tabs(self) -> list[DocumentTab]:
-        return [self.tabs.widget(i) for i in range(self.tabs.count())]
+        return [w for w in (self.tabs.widget(i) for i in range(self.tabs.count()))
+                if isinstance(w, DocumentTab)]
 
     def _find_tab(self, path: str) -> DocumentTab | None:
         key = os.path.normcase(os.path.abspath(path))
@@ -1169,10 +1243,13 @@ class MainWindow(QMainWindow):
         tab.sidebar.setCurrentIndex(int(self.settings.get("sidebar_tab")))
         tab.sidebar.currentChanged.connect(lambda i: self.settings.set("sidebar_tab", i))
         self._apply_tab_prefs(tab)
+        prev = self.tabs.currentWidget()
         idx = self.tabs.addTab(tab, tab.title())
         self.tabs.setTabToolTip(idx, doc.path or "")
         self.tabs.setCurrentIndex(idx)
         self.stack.setCurrentWidget(self.tabs)
+        if prev in self._homes[1:]:
+            self._drop_home_tab()
         return tab
 
     def _wire_view(self, tab: DocumentTab, v: PageView):
@@ -1242,6 +1319,21 @@ class MainWindow(QMainWindow):
     def close_tab(self, tab: DocumentTab | None) -> bool:
         if tab is None:
             return False
+        if not isinstance(tab, DocumentTab):       # ホーム・ページ集めのタブ
+            self.tabs.setCurrentWidget(tab)
+            if isinstance(tab, CollectTab):
+                if not tab.maybe_save():
+                    return False
+                tab.close_documents()
+            self.tabs.removeTab(self.tabs.indexOf(tab))
+            if tab in self._homes[1:]:
+                self._homes.remove(tab)
+            tab.deleteLater()
+            if self.tabs.count() == 0:
+                self._refresh_recent()
+                self.stack.setCurrentWidget(self.start)
+            self._update_ui()
+            return True
         self.tabs.setCurrentWidget(tab)
         if not tab.maybe_save():
             return False
@@ -1946,6 +2038,7 @@ class MainWindow(QMainWindow):
             "stamp_date": "stamp_date", "annot_toolbar": "annot_toolbar", "navigator": "navigator",
             "mode_page": "mode_page", "mode_grid": "mode_grid", "mode_details": "mode_details",
             "new_window": "new_window", "move_window": "move_window",
+            "new_pdf": "image_pdf", "collect": "merge", "home_tab": "new_window",
             "split_view": "split_view", "split_orient": "split_orient", "split_sync": "split_sync",
             "shortcuts": "shortcuts", "palette": "palette", "compare": "compare",
             "blank": "blank_page", "ins_images": "image_page", "from_images": "image_pdf",
@@ -2286,7 +2379,8 @@ class MainWindow(QMainWindow):
     # ================================================================ 最近使ったファイル
     def _refresh_recent(self):
         files = self.settings.recent_files()
-        self.start.set_recent(files)
+        for h in self._homes:
+            h.set_recent(files)
         self.recent_menu.clear()
         for i, p in enumerate(files):
             label = f"&{i + 1}  {os.path.basename(p)}" if i < 9 else f"    {os.path.basename(p)}"
@@ -2339,6 +2433,13 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             forget = box.clickedButton() is yes
+        for ct in self.collect_tabs():
+            self.tabs.setCurrentWidget(ct)
+            if not ct.maybe_save():
+                if shown is not None:
+                    self.tabs.setCurrentWidget(shown)
+                e.ignore()
+                return
         for tab in self.all_tabs():
             self.tabs.setCurrentWidget(tab)
             if not tab.maybe_save():
@@ -2575,6 +2676,42 @@ class DropTabBar(QTabBar):
         self.window = window
         self.setAcceptDrops(True)
         self._press = None        # (押した位置, 押したタブ, 押す前に表示していたタブ)
+        # 最後のタブの右に「+」（ホームのタブを開く）
+        self.plus = QToolButton(self)
+        self.plus.setText("+")
+        self.plus.setAutoRaise(True)
+        self.plus.setToolTip("新しいタブ（ホーム）  Ctrl+T")
+        self.plus.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plus.setFixedSize(26, 26)
+        f = self.plus.font()
+        f.setPointSize(f.pointSize() + 3)
+        self.plus.setFont(f)
+        self.plus.clicked.connect(window.open_home_tab)
+        self.setExpanding(False)
+        QTimer.singleShot(0, self._place_plus)
+
+    def _place_plus(self):
+        n = self.count()
+        x = self.tabRect(n - 1).right() + 4 if n else 4
+        x = max(0, min(x, max(0, self.width() - 30)))
+        self.plus.move(x, max(0, (self.height() - self.plus.height()) // 2))
+        self.plus.raise_()
+
+    def tabLayoutChange(self):
+        super().tabLayoutChange()
+        self._place_plus()
+
+    def tabInserted(self, i):
+        super().tabInserted(i)
+        QTimer.singleShot(0, self._place_plus)
+
+    def tabRemoved(self, i):
+        super().tabRemoved(i)
+        QTimer.singleShot(0, self._place_plus)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_plus()
 
     # ---- タブ見出しをタブバーの外へドラッグ（ページの上 → 分割の片側に表示 / ウィンドウの外 → 新しいウィンドウ）
     def mousePressEvent(self, e):
