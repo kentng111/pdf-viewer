@@ -7,7 +7,7 @@ import subprocess
 import datetime
 import getpass
 
-from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QHBoxLayout
                                QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from . import APP_NAME, icons, menu_order, recovery, stamps, theme
-from .annot_panel import line_end_combo, swatch
+from .annot_panel import dash_combo, line_end_combo, swatch
+from .annot_tools import AnnotToolWindow
 from .annots import KIND_LABELS
 from .palette import CommandPalette
 from .shortcut_dialog import FIXED_KEYS, ShortcutDialog, display_label
@@ -53,20 +54,38 @@ MEASURE_TOOLS = {
     "measure": ("長さを測る", "クリックで点を打って長さを測る。ダブルクリックで確定"),
     "measure_area": ("面積を測る", "クリックで点を打って囲んだ面積を測る。最初の点かダブルクリックで確定"),
 }
+# レーザーポインター（ドラッグした軌跡が少しして消える。PDF には残らない）
+LASER_TOOLS = {
+    "laser": ("レーザーポインター", "ドラッグすると光の軌跡が出て、少しすると消える（PDF には残らない）"),
+}
+LASER_SECONDS = (0.5, 1.0, 1.5, 2.0, 3.0, 5.0)      # レーザーポインターの軌跡が消えるまで
+LASER_COLORS = [("赤", "#ff2020"), ("オレンジ", "#ff9020"), ("黄", "#ffe020"), ("緑", "#20e040"),
+                ("水色", "#20c8ff"), ("青", "#2080ff"), ("ピンク", "#ff40c0")]
 ANNOT_DEFAULT_COLORS = {
+    "measure": (0.91, 0.35, 0.05), "measure_area": (0.91, 0.35, 0.05),
     "highlight": (1.0, 0.92, 0.23), "underline": (0.1, 0.55, 0.2), "strikeout": (0.85, 0.1, 0.1),
     "note": (1.0, 0.8, 0.0), "freetext": (0.0, 0.0, 0.0), "rect": (0.9, 0.1, 0.1),
     "circle": (0.9, 0.1, 0.1), "line": (0.9, 0.1, 0.1), "arrow": (0.9, 0.1, 0.1),
     "ink": (0.1, 0.3, 0.9), "stamp": (0.8, 0.1, 0.1),
 }
+# 蛍光ペンのような半透明の色（名前, 色, 不透明度）。選ぶと色と透明度がいっしょに変わる
+HIGHLIGHTER_SWATCHES = [("蛍光 黄", (1.0, 0.95, 0.0), 0.4), ("蛍光 ピンク", (1.0, 0.3, 0.7), 0.4),
+                        ("蛍光 緑", (0.3, 1.0, 0.3), 0.4), ("蛍光 水色", (0.2, 0.85, 1.0), 0.4),
+                        ("蛍光 オレンジ", (1.0, 0.6, 0.1), 0.4)]
+HEAD_SIZES = (0.5, 0.75, 1.0, 1.5, 2.0, 3.0)         # 矢印の先の大きさ（標準の何倍か）
+TRANSPARENCIES = (0, 20, 40, 60, 80)                 # 透明度（%）
 SWATCHES = [("黄", (1.0, 0.92, 0.23)), ("緑", (0.3, 0.8, 0.3)), ("水色", (0.3, 0.8, 1.0)),
             ("ピンク", (1.0, 0.5, 0.75)), ("オレンジ", (1.0, 0.6, 0.1)), ("赤", (0.9, 0.1, 0.1)),
             ("青", (0.1, 0.3, 0.9)), ("黒", (0.0, 0.0, 0.0))]
 
 
 class MainWindow(QMainWindow):
+    _update_found = Signal(str)       # 起動時の確認で新しい版が見つかった（別スレッドから）
+
     def __init__(self, settings: Settings | None = None):
         super().__init__()
+        self._update_found.connect(lambda v: self.statusBar().showMessage(
+            f"新しいバージョン {v} があります（ヘルプ → 更新を確認）", 20000))
         self.settings = settings or Settings()
         if self.settings.get("tool") not in REMEMBERED_TOOLS:
             self.settings.set("tool", "hand")
@@ -176,6 +195,7 @@ class MainWindow(QMainWindow):
         self.a_show_folder = self._act("エクスプローラーで表示", self.show_in_folder, None, "FolderOpen")
         self.a_settings = self._act("設定...", self.open_settings, "Ctrl+,")
         self.a_about = self._act("バージョン情報...", self.show_about)
+        self.a_update = self._act("更新を確認...", self.show_update)
         self.a_help_keys = self._act("操作の一覧...", self.show_key_help, "F1")
         self.a_open_log = self._act("エラーの記録（error.log）を開く", self.open_error_log)
         self.a_open_settings_dir = self._act("設定のフォルダを開く", self.open_settings_dir)
@@ -278,8 +298,9 @@ class MainWindow(QMainWindow):
         self.a_cover.setCheckable(True)
         self.a_rtl = self._act("右綴じ（右から左へ）", lambda: self._set_layout_flag("rtl"))
         self.a_rtl.setCheckable(True)
-        self.a_vrot_cw = self._act("表示を右に回転", Vw("rotate_view", 90), "Ctrl+Shift+Right")
-        self.a_vrot_ccw = self._act("表示を左に回転", Vw("rotate_view", -90), "Ctrl+Shift+Left")
+        # R = 反時計回り（Archicad の回転の正の向き）、Shift+R = 時計回り
+        self.a_vrot_cw = self._act("表示を右に回転", Vw("rotate_view", 90), ["Shift+R", "Ctrl+Shift+Right"])
+        self.a_vrot_ccw = self._act("表示を左に回転", Vw("rotate_view", -90), ["R", "Ctrl+Shift+Left"])
         self.g_color = QActionGroup(self)
         self.color_actions = {}
         for key, label in (("normal", "通常"), ("dark", "ダーク（暗い背景・明るい文字）"),
@@ -324,8 +345,24 @@ class MainWindow(QMainWindow):
             a.setIcon(self._tool_icon(key))
             self.g_tool.addAction(a)
             self.tool_actions[key] = a
+        for key, (label, tip) in LASER_TOOLS.items():
+            a = self._act(f"{label}（{tip}）", lambda _=False, k=key: self._set_pref("tool", k), "Ctrl+Alt+L", None, label)
+            a.setCheckable(True)
+            a.setIcon(self._tool_icon(key))
+            self.g_tool.addAction(a)
+            self.tool_actions[key] = a
         self.a_meas_scale = self._act("縮尺を変更...", self.set_measure_scale, None, None, "縮尺を変更")
-        self.a_meas_clear = self._act("計測の結果を消す", self.clear_measurements, None, None, "計測を消す")
+        self.a_meas_clear = self._act("距離・面積をすべて消す", self.clear_measurements, None, None, "計測を消す")
+        self.a_laser_color = self._act("レーザーポインターの色...", self._pick_laser_color, None, None, "レーザーの色")
+        self.laser_time_menu = QMenu("レーザーポインターの消える時間", self)
+        self.g_laser_time = QActionGroup(self)
+        self.laser_time_actions = {}
+        for sec in LASER_SECONDS:
+            a = QAction(f"{sec:g} 秒", self, checkable=True)
+            a.triggered.connect(lambda _=False, v=sec: self._set_pref("laser_seconds", v))
+            self.g_laser_time.addAction(a)
+            self.laser_time_menu.addAction(a)
+            self.laser_time_actions[sec] = a
         T12 = self._tab_call
         self.a_apply_redact = self._act("墨消しを実行...", T12("apply_redactions"), None, None, "墨消し実行")
         self.a_redact_hits = self._act("検索結果をすべて墨消しの範囲にする", T12("redact_search_hits"))
@@ -335,7 +372,7 @@ class MainWindow(QMainWindow):
         self.a_annot_visible.setCheckable(True)
         self.a_annot_visible.setChecked(True)
         self.a_annot_panel = self._act("注釈の一覧", self._show_annot_panel, "Ctrl+Shift+N")
-        self.a_annot_toolbar = self._act("注釈編集の表示 / 非表示", lambda: self._set_pref(
+        self.a_annot_toolbar = self._act("注釈ツールを表示 / 非表示", lambda: self._set_pref(
             "annot_toolbar", self.a_annot_toolbar.isChecked()))
         self.a_annot_toolbar.setCheckable(True)
         self.a_annot_color = self._act("注釈の色...", self._pick_annot_color)
@@ -387,6 +424,7 @@ class MainWindow(QMainWindow):
         self.a_find_next = self._act("次を検索", T("find_next", 1), "F3")
         self.a_find_prev = self._act("前を検索", T("find_next", -1), "Shift+F3")
         self.a_copy = self._act("コピー", self._copy, K.Copy, "EditCopy")
+        self.a_paste_annot = self._act("注釈を貼り付け（同じ位置）", self._paste_annot, K.Paste, "EditPaste")
         self.a_print = self._act("印刷...", self.print_current, K.Print, "DocumentPrint", "印刷")
         self.a_props = self._act("文書のプロパティ...", self.show_properties, "Alt+Return", "DocumentProperties")
         self.a_fullscreen = self._act("全画面表示", self.toggle_fullscreen, "F11", "ViewFullscreen", "全画面")
@@ -449,6 +487,27 @@ class MainWindow(QMainWindow):
             f"場所: {os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.getcwd()}\n"
             f"Qt {qVersion()} / PyMuPDF {fitz.VersionBind}")
 
+    def show_update(self, auto_check: bool = False):
+        from .update_dialog import UpdateDialog
+        UpdateDialog(self, self.settings, auto_check).exec()
+
+    def _startup_update_check(self):
+        """起動時にこっそり新しい版を調べ、あればステータスバーで知らせる（ネットワークがなければ何もしない）。"""
+        import threading
+        from . import updater
+        repo = updater.normalize_repo(self.settings.get("update_repo") or "")
+        if not repo or not self.settings.get("update_auto") or not getattr(self, "primary", True):
+            return
+
+        def run():
+            try:
+                info = updater.check(repo)
+            except Exception:
+                return
+            if info["newer"]:
+                self._update_found.emit(info["version"])
+        threading.Thread(target=run, daemon=True).start()
+
     def show_key_help(self):
         """操作の一覧: メニューの機能とそのショートカット、固定のキー。"""
         from PySide6.QtWidgets import QDialog, QDialogButtonBox, QPlainTextEdit
@@ -506,11 +565,11 @@ class MainWindow(QMainWindow):
                        self.a_show_folder, self.a_close_tab, None,
                        self.a_compare, None, self.a_settings, self.a_shortcuts, None, self.a_quit))
         help_menu = self.menuBar().addMenu("ヘルプ(&H)")
-        self._fill(help_menu, (self.a_help_keys, None, self.a_open_log, self.a_open_settings_dir, None, self.a_about))
+        self._fill(help_menu, (self.a_help_keys, None, self.a_open_log, self.a_open_settings_dir, None, self.a_update, self.a_about))
         m = self.menuBar().addMenu("編集(&E)")
         tool_menu = QMenu("ツール", self)
         self._fill(tool_menu, list(self.tool_actions.values()))
-        self._fill(m, (self.a_undo, self.a_redo, None, self.a_copy, None, self.a_find,
+        self._fill(m, (self.a_undo, self.a_redo, None, self.a_copy, self.a_paste_annot, None, self.a_find,
                        self.a_find_next, self.a_find_prev, None, tool_menu))
         m = self.menuBar().addMenu("ページ(&P)")
         self._fill(m, (self.a_rot_cw, self.a_rot_ccw, None, self.a_delete, self.a_dup, None,
@@ -560,15 +619,20 @@ class MainWindow(QMainWindow):
         self._rebuild_stamp_menu()
         self._fill(m, [self.tool_actions[k] for k in ANNOT_TOOLS[:3]] + [None]
                    + [self.tool_actions[k] for k in ANNOT_TOOLS[3:]]
-                   + [None, stamp_menu, self.a_annot_color, None, self.a_annot_visible, self.a_annot_panel,
-                      self.a_annot_toolbar, None, self.tool_actions["hand"]])
+                   + [None, self.tool_actions["measure"], self.tool_actions["measure_area"], self.a_meas_scale,
+                      self.a_meas_clear, None, self.tool_actions["laser"], self.a_laser_color,
+                      self.laser_time_menu, None,
+                      stamp_menu, self.a_annot_color, None, self.a_annot_visible, self.a_annot_panel,
+                      self.a_annot_toolbar, None,
+                      self.tool_actions["hand"]])
         m = self.menuBar().addMenu("内容の編集(&C)")
         self._fill(m, [self.tool_actions["redact"], self.a_redact_hits, self.a_apply_redact, None,
                        self.tool_actions["whiteout"], self.tool_actions["put_text"], self.tool_actions["put_image"],
                        None, self.tool_actions["link"], None, self.tool_actions["zoom"], self.tool_actions["hand"]])
         m = self.menuBar().addMenu("計測(&M)")
         self._fill(m, [self.tool_actions["measure"], self.tool_actions["measure_area"], None,
-                       self.a_meas_scale, self.a_meas_clear, None, self.tool_actions["hand"]])
+                       self.a_meas_scale, self.a_meas_clear, None,
+                       self.tool_actions["hand"]])
         # 並べ替え用に、各メニューの初期の中身を覚えて、保存した並びを反映する
         self._menu_default = {}
         for top in self.menuBar().actions():
@@ -629,51 +693,45 @@ class MainWindow(QMainWindow):
         self._create_annot_toolbar()
 
     def _create_annot_toolbar(self):
-        """注釈ツールバー（2段目）: ツール・色・太さ・スタンプの種類・表示切替。"""
-        self.addToolBarBreak()
-        tb = QToolBar("注釈", self)
-        tb.setObjectName("annot_toolbar")
-        tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.addToolBar(tb)
-        self.annot_toolbar = tb
-        tb.addWidget(QLabel("  注釈  "))
-        tb.addAction(self.tool_actions["hand"])
-        tb.addAction(self.tool_actions["text"])
-        tb.addSeparator()
-        for k in ANNOT_TOOLS:
-            tb.addAction(self.tool_actions[k])
-            if k in ("strikeout", "freetext", "arrow"):
-                tb.addSeparator()
-        tb.addSeparator()
-        for k in CONTENT_TOOLS:
-            tb.addAction(self.tool_actions[k])
-        tb.addSeparator()
-        for k in MEASURE_TOOLS:
-            tb.addAction(self.tool_actions[k])
-        tb.addAction(self.a_meas_scale)
-        tb.addAction(self.a_meas_clear)
-        btn = tb.widgetForAction(self.tool_actions["stamp"])
+        """注釈ツールウィンドウ（別ウィンドウ）: ツール・色・太さ・端の形・レーザーをまとめる。
+        メインのツールバーの「注釈ツールを表示 / 非表示」で出し入れする。"""
+        w = AnnotToolWindow(self)
+        w.setObjectName("annot_toolbar")
+        w.closed.connect(self._on_tools_closed)
+        w.moved.connect(self._store_tools_pos)
+        self.annot_toolbar = w
+        w.add_title("選ぶ・文字")
+        w.add_actions([self.tool_actions["hand"], self.tool_actions["text"], self.tool_actions["area"]])
+        w.add_title("注釈")
+        buttons = w.add_actions([self.tool_actions[k] for k in ANNOT_TOOLS])
+        btn = buttons.get(self.tool_actions["stamp"])
         if btn is not None:   # スタンプボタンの横の▼で種類を選ぶ
             btn.setMenu(self.stamp_menu)
             btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        tb.addSeparator()
+        w.add_title("距離・面積（縮尺を決めてから）")
+        w.add_actions([self.tool_actions[k] for k in MEASURE_TOOLS] + [self.a_meas_scale, self.a_meas_clear])
+        w.add_title("内容の編集")
+        w.add_actions([self.tool_actions[k] for k in CONTENT_TOOLS])
+        # ---- 色・太さ・線の端
+        w.add_title("色・太さ・線の端")
         self.color_btn = QToolButton(self)
         self.color_btn.setToolTip("注釈の色（いま選んでいるツールの色）")
         self.color_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         cm = QMenu(self)
         for name, rgb in SWATCHES:
             cm.addAction(swatch(rgb, 16), name, lambda c=rgb: self._set_annot_color(c))
+        cm.addSection("蛍光ペン（半透明）")
+        for name, rgb, op in HIGHLIGHTER_SWATCHES:
+            cm.addAction(swatch(rgb, 16), name, lambda c=rgb, o=op: self._set_annot_color(c, o))
         cm.addSeparator()
         cm.addAction(self.a_annot_color)
         self.color_btn.setMenu(cm)
-        tb.addWidget(self.color_btn)
         self.width_box = QComboBox(self)
-        self.width_box.setToolTip("線の太さ（四角・円・線・矢印・ペン）")
-        for w in (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0):
-            self.width_box.addItem(f"{w:g} pt", w)
+        self.width_box.setToolTip("線の太さ（四角・円・線・矢印・ペン・距離・面積）")
+        for wd in (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0):
+            self.width_box.addItem(f"{wd:g} pt", wd)
         self.width_box.activated.connect(lambda _i: self._set_pref("annot_width", self.width_box.currentData()))
-        tb.addWidget(self.width_box)
+        w.add_row("色", self.color_btn, "太さ", self.width_box)
         # 線・矢印の始点 / 終点の形（新しく描く線と、選択中の線に使う）
         self.le_start_box, self.le_end_box = line_end_combo(0, True), line_end_combo(4, True)
         self.le_start_box.setToolTip("線・矢印の始点の形")
@@ -681,13 +739,77 @@ class MainWindow(QMainWindow):
         for box in (self.le_start_box, self.le_end_box):
             box.setIconSize(QSize(40, 20))
             box.activated.connect(lambda _i: self._set_line_ends())
-        tb.addWidget(QLabel(" 始点"))
-        tb.addWidget(self.le_start_box)
-        tb.addWidget(QLabel(" 終点"))
-        tb.addWidget(self.le_end_box)
-        tb.addSeparator()
-        tb.addAction(self.a_annot_visible)
-        tb.addAction(self.a_annot_panel)
+        w.add_row("始点", self.le_start_box, "終点", self.le_end_box)
+        # 線の種類・矢印の大きさ・透明度（新しく描く図形と、選択中の図形に使う）
+        self.dash_box = dash_combo(0, True)
+        self.dash_box.setIconSize(QSize(60, 20))
+        self.dash_box.setToolTip("線の種類（四角・円・線・矢印・ペン・距離・面積）")
+        self.dash_box.activated.connect(lambda _i: self._set_dash())
+        self.head_box = QComboBox(self)
+        self.head_box.setToolTip("矢印・線の端の形の大きさ（100% が標準）")
+        for hs in HEAD_SIZES:
+            self.head_box.addItem(f"{hs * 100:.0f}%", hs)
+        self.head_box.activated.connect(lambda _i: self._set_head())
+        w.add_row("線の種類", self.dash_box, "矢印", self.head_box)
+        self.opacity_box = QComboBox(self)
+        self.opacity_box.setToolTip("透明度（大きいほど透ける。蛍光ペンのようにしたいときは 60% など）")
+        for t in TRANSPARENCIES:
+            self.opacity_box.addItem(f"{t}%" + ("（不透明）" if t == 0 else ""), t)
+        self.opacity_box.activated.connect(lambda _i: self._set_opacity())
+        w.add_row("透明度", self.opacity_box)
+        # ---- レーザーポインター（色・時間は注釈とは別）
+        w.add_title("レーザーポインター")
+        self.laser_color_btn = QToolButton(self)
+        self.laser_color_btn.setToolTip("レーザーポインターの色（注釈の色とは別）")
+        self.laser_color_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        lm = QMenu(self)
+        for name, hexv in LASER_COLORS:
+            from PySide6.QtGui import QColor as _QC
+            c = _QC(hexv)
+            lm.addAction(swatch((c.redF(), c.greenF(), c.blueF()), 16), name, lambda h=hexv: self._set_laser_color(h))
+        lm.addSeparator()
+        lm.addAction(self.a_laser_color)
+        self.laser_color_btn.setMenu(lm)
+        self.laser_time_box = QComboBox(self)
+        self.laser_time_box.setToolTip("軌跡が消えるまでの時間")
+        for sec in LASER_SECONDS:
+            self.laser_time_box.addItem(f"{sec:g} 秒", sec)
+        self.laser_time_box.activated.connect(lambda _i: self._set_pref("laser_seconds", self.laser_time_box.currentData()))
+        w.add_row(w.make_button(self.tool_actions["laser"]), "色", self.laser_color_btn, "消える", self.laser_time_box)
+        # ---- 表示
+        w.add_title("表示")
+        w.add_actions([self.a_annot_visible, self.a_annot_panel])
+
+    def _place_tools(self):
+        """注釈ツールウィンドウを、前回の位置（なければメインウィンドウの右上）に置く。"""
+        w = self.annot_toolbar
+        pos = self.settings.get("annot_tools_pos")
+        pt = None
+        if isinstance(pos, (list, tuple)) and len(pos) == 2:
+            pt = QPoint(int(pos[0]), int(pos[1]))
+            if not any(sc.availableGeometry().contains(pt) for sc in QGuiApplication.screens()):
+                pt = None                                   # 画面の外（モニターを外したなど）なら置き直す
+        if pt is None:
+            w.adjustSize()
+            pt = self.mapToGlobal(QPoint(max(0, self.width() - w.sizeHint().width() - 30), 110))
+        w.move(pt)
+
+    def _on_tools_closed(self):
+        if not getattr(self, "_closing", False):
+            self._set_pref("annot_toolbar", False)
+
+    def _store_tools_pos(self, pos):
+        self.settings.set("annot_tools_pos", [int(pos[0]), int(pos[1])])
+        self.settings.save()
+
+    def _set_laser_color(self, hexv: str):
+        self._set_pref("laser_tool_color", hexv)
+
+    def _pick_laser_color(self):
+        from PySide6.QtGui import QColor
+        c = QColorDialog.getColor(QColor(self.settings.get("laser_tool_color") or "#ff2020"), self, "レーザーポインターの色")
+        if c.isValid():
+            self._set_laser_color(c.name())
 
     def _build_registry(self):
         """ツールバーに置ける機能の一覧（id → QAction）。"""
@@ -735,6 +857,7 @@ class MainWindow(QMainWindow):
         R += [(f"tool_{k}", self.tool_actions[k]) for k in CONTENT_TOOLS]
         R += [(f"tool_{k}", self.tool_actions[k]) for k in MEASURE_TOOLS]
         R += [("meas_scale", self.a_meas_scale), ("meas_clear", self.a_meas_clear)]
+        R += [(f"tool_{k}", self.tool_actions[k]) for k in LASER_TOOLS]
         R += [("apply_redact", self.a_apply_redact), ("redact_hits", self.a_redact_hits),
               ("fav_add", self.a_fav_add), ("fav_manage", self.a_fav_manage)]
         self.tb_registry = dict(R)
@@ -882,10 +1005,19 @@ class MainWindow(QMainWindow):
         self.color_actions.get(s.get("page_color"), self.color_actions["normal"]).setChecked(True)
         self.tool_actions.get(s.get("tool"), self.tool_actions["hand"]).setChecked(True)
         if hasattr(self, "annot_toolbar"):
-            self.annot_toolbar.setVisible(bool(s.get("annot_toolbar")))
-            self.a_annot_toolbar.setChecked(bool(s.get("annot_toolbar")))
+            want = bool(s.get("annot_toolbar"))
+            if want and not self.annot_toolbar.isVisible():
+                self._place_tools()
+            self.annot_toolbar.setVisible(want)
+            self.a_annot_toolbar.setChecked(want)
+            from PySide6.QtGui import QColor as _QC
+            lc = _QC(s.get("laser_tool_color") or "#ff2020")
+            self.laser_color_btn.setIcon(swatch((lc.redF(), lc.greenF(), lc.blueF()), 18))
+            k = self.laser_time_box.findData(float(s.get("laser_seconds") or 1.5))
+            self.laser_time_box.setCurrentIndex(max(0, k))
+            self.laser_time_actions.get(float(s.get("laser_seconds") or 1.5), self.laser_time_actions[1.5]).setChecked(True)
             tool = s.get("tool")
-            self.color_btn.setIcon(swatch(self._annot_color(tool if tool in ANNOT_TOOLS else "rect"), 18))
+            self.color_btn.setIcon(swatch(self._annot_color(self._current_annot_kind()), 18))
             k = self.width_box.findData(float(s.get("annot_width")))
             self.width_box.setCurrentIndex(max(0, k))
             st = s.get("stamp") or "approved"
@@ -895,6 +1027,11 @@ class MainWindow(QMainWindow):
             le = self._line_ends_for(self._line_kind())
             self.le_start_box.setCurrentIndex(max(0, self.le_start_box.findData(le[0])))
             self.le_end_box.setCurrentIndex(max(0, self.le_end_box.findData(le[1])))
+            self.dash_box.setCurrentIndex(max(0, self.dash_box.findData(int(s.get("annot_dash") or 0))))
+            hs = float(s.get("annot_head") or 1.0)
+            self.head_box.setCurrentIndex(min(range(len(HEAD_SIZES)), key=lambda k: abs(HEAD_SIZES[k] - hs)))
+            tr = round((1 - float(s.get("annot_opacity") or 1.0)) * 100)
+            self.opacity_box.setCurrentIndex(min(range(len(TRANSPARENCIES)), key=lambda k: abs(TRANSPARENCIES[k] - tr)))
         self.a_navigator.setChecked(bool(s.get("navigator")))
         for tab in self.all_tabs():
             tab.set_sidebar(bool(s.get("show_sidebar")))
@@ -916,11 +1053,17 @@ class MainWindow(QMainWindow):
             v.set_page_color(s.get("page_color"))
             v.set_tool(tool)
             v.annot_color = QColor.fromRgbF(*self._annot_color(tool)[:3])
+            v.meas.color = QColor.fromRgbF(*self._annot_color("measure_area" if tool == "measure_area" else "measure")[:3])
+            v.laser_color = QColor(s.get("laser_tool_color") or "#ff2020")
+            v.laser_life = float(s.get("laser_seconds") or 1.5)
             v.annot_width = float(s.get("annot_width"))
+            v.annot_alpha = float(s.get("annot_opacity") or 1.0)       # 描いている途中の見た目
+            v.annot_dash = int(s.get("annot_dash") or 0)
             v.set_navigator(bool(s.get("navigator")))
         tab.set_split_vertical(bool(s.get("split_vertical")))
         tab.set_scroll_sync(bool(s.get("split_sync")))
         tab.annot_style = self._annot_style
+        tab.draw_extras = self._draw_extras
         tab.stamp_provider = self._stamp_image
         tab.annot_author = s.get("annot_author") or getpass.getuser()
         tab.make_backup = bool(s.get("make_backup"))
@@ -1062,7 +1205,12 @@ class MainWindow(QMainWindow):
             for name, rgb in (("黄", (1.0, 0.9, 0.0)), ("赤", (0.9, 0.1, 0.1)), ("緑", (0.1, 0.7, 0.2)),
                               ("青", (0.1, 0.3, 0.9)), ("黒", (0.0, 0.0, 0.0))):
                 cm.addAction(name, lambda c=rgb: self._recolor_annot(tab, v, key, c))
+            m.addAction("注釈をコピー", lambda: tab.copy_annot(v))
             m.addAction("注釈を削除", lambda: v.annotDeleteRequested.emit(key))
+            m.addSeparator()
+        from .annots import CLIP
+        if CLIP["specs"]:
+            m.addAction("注釈を貼り付け（同じ位置）", lambda: tab.paste_annot(v))
             m.addSeparator()
         m.addAction(self.a_add_bookmark)
         m.addAction(self.a_fav_add)
@@ -1337,7 +1485,7 @@ class MainWindow(QMainWindow):
                   self.a_annot_visible, self.a_annot_panel, self.a_compare,
                   self.a_split, self.a_select_range, self.a_replace, self.a_gray, self.a_gray_all,
                   self.a_ocr, self.a_ocr_all, self.a_compress, self.a_add_bookmark,
-                  self.a_find, self.a_find_next, self.a_find_prev, self.a_copy, self.a_print,
+                  self.a_find, self.a_find_next, self.a_find_prev, self.a_copy, self.a_paste_annot, self.a_print,
                   self.a_props, *self.tool_actions.values(),
                   self.a_vrot_cw, self.a_vrot_ccw, self.a_present, self.a_present_cur,
                   self.a_outline, *self.layout_actions.values(), self.a_cover, self.a_rtl):
@@ -1520,12 +1668,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"縮尺を 約 1:{n:.4g} にしました。計測メニューから長さ・面積を測れます", 6000)
 
     def clear_measurements(self):
+        """距離・面積の注釈をすべて消す（測っている途中のものも捨てる）。"""
         tab = self.current_tab()
         if tab is None:
             return
         for view in tab.views:
-            view.meas.clear()
+            view.meas.cancel()
             view.viewport().update()
+        tab.edit_tab().clear_measure_annots()
 
     def _toggle_annots(self):
         tab = self.current_tab()
@@ -1542,18 +1692,66 @@ class MainWindow(QMainWindow):
 
     def _current_annot_kind(self) -> str:
         tool = self.settings.get("tool")
+        if tool in MEASURE_TOOLS:
+            return tool
         return tool if tool in ANNOT_TOOLS else "rect"
 
-    def _set_annot_color(self, rgb):
+    def _draw_extras(self, kind: str) -> dict:
+        """新しく描く図形の 透明度・線の種類・矢印の大きさ（設定から）。"""
+        s = self.settings
+        out = {"opacity": float(s.get("annot_opacity") or 1.0), "dash": int(s.get("annot_dash") or 0)}
+        if kind in ("line", "arrow"):
+            out["head"] = float(s.get("annot_head") or 1.0)
+        return out
+
+    def _selected_for_edit(self):
+        """手のひらツールで選んでいる注釈（なければ None）と、その文書のタブ。"""
+        tab = self.current_tab()
+        sel = tab.active_view.selected_annot() if tab else None
+        if sel is not None and self.settings.get("tool") == "hand":
+            return sel, tab.edit_tab()
+        return None, None
+
+    def _set_dash(self):
+        v = self.dash_box.currentData()
+        sel, owner = self._selected_for_edit()
+        if sel is not None and sel.get("dash") is not None:
+            if owner.doc.update_annot(sel["key"], dash=v, desc="線の種類を変更"):
+                owner._after_annot(sel["key"])
+            return
+        self._set_pref("annot_dash", int(v))
+
+    def _set_head(self):
+        v = float(self.head_box.currentData())
+        sel, owner = self._selected_for_edit()
+        if sel is not None and sel.get("head") is not None:
+            if owner.doc.update_annot(sel["key"], head=v, desc="矢印の大きさを変更"):
+                owner._after_annot(sel["key"])
+            return
+        self._set_pref("annot_head", v)
+
+    def _set_opacity(self):
+        op = 1 - int(self.opacity_box.currentData()) / 100
+        sel, owner = self._selected_for_edit()
+        if sel is not None:
+            if owner.doc.update_annot(sel["key"], opacity=op, desc="透明度を変更"):
+                owner._after_annot(sel["key"])
+            return
+        self._set_pref("annot_opacity", op)
+
+    def _set_annot_color(self, rgb, opacity=None):
+        """色を変える（選んでいる注釈、なければ次から描く図形）。opacity を渡すと透明度もいっしょに（蛍光ペンの色）。"""
         tab = self.current_tab()
         sel = tab.active_view.selected_annot() if tab else None
         if sel is not None and self.settings.get("tool") == "hand":
             owner = tab.edit_tab()
-            if owner.doc.update_annot(sel["key"], color=rgb, desc="注釈の色を変更"):   # 選択中の注釈の色を変える
+            if owner.doc.update_annot(sel["key"], color=rgb, opacity=opacity, desc="注釈の色を変更"):   # 選択中の注釈の色を変える
                 owner._after_annot(sel["key"])
             return
         colors = dict(self.settings.get("annot_colors") or {})
         colors[self._current_annot_kind()] = list(rgb)
+        if opacity is not None:
+            self.settings.set("annot_opacity", float(opacity))
         self._set_pref("annot_colors", colors)
 
     def _pick_annot_color(self):
@@ -1760,7 +1958,7 @@ class MainWindow(QMainWindow):
             "apply_redact": "apply_redact", "redact_hits": "redact_hits", "fav_add": "fav_add",
             "fav_manage": "fav_manage",
             "annot_visible": "eye", "annot_panel": "list", "theme_toggle": "theme_toggle",
-            "meas_scale": "meas_scale", "meas_clear": "meas_clear",
+            "meas_scale": "meas_scale", "meas_clear": "meas_clear", "laser_color": "annot_color",
         }
         for attr, icon_name in names.items():
             a = getattr(self, "a_" + attr, None)
@@ -1783,8 +1981,24 @@ class MainWindow(QMainWindow):
     # ---- コピー・印刷・プロパティ
     def _copy(self):
         tab = self.current_tab()
-        if tab and not tab.active_view.copy_selection():
+        if not tab:
+            return
+        if tab.pages_focused():                    # 左のページ一覧にいるときはページをコピー
+            tab.copy_pages()
+            return
+        v = tab.active_view
+        if v.selected_annot() is not None and not v.has_selection():    # 注釈を選んでいるときは注釈をコピー
+            tab.copy_annot(v)
+        elif not v.copy_selection():
             self.statusBar().showMessage("テキストが選択されていません（テキスト選択ツールでドラッグして選びます）", 4000)
+
+    def _paste_annot(self):
+        tab = self.current_tab()
+        if tab:
+            if tab.pages_focused():                # 左のページ一覧にいるときはページを貼り付け
+                tab.paste_pages()
+            else:
+                tab.paste_annot(tab.active_view)
 
     def print_current(self):
         tab = self.current_tab()
@@ -2101,6 +2315,14 @@ class MainWindow(QMainWindow):
 
     # ================================================================ ウィンドウ
     def closeEvent(self, e):
+        self._closing = True        # 注釈ツールウィンドウが一緒に閉じても、「非表示」にした扱いにしない
+        try:
+            self._close_event(e)
+        finally:
+            if not e.isAccepted():
+                self._closing = False
+
+    def _close_event(self, e):
         shown = self.current_tab()     # 保存確認でタブを切り替える前に、見ていたタブを覚えておく
         n = len(self.all_tabs())
         forget = False          # 「はい」: 開いているタブを記憶せずに終了 / 「いいえ」: 記憶して終了
@@ -2335,6 +2557,10 @@ class MainWindow(QMainWindow):
         n = len(tab.thumbs.selected_rows())
         if n > 1:
             m.addSection(f"{n} ページ選択中")
+        m.addAction("ページをコピー", tab.copy_pages)
+        pa = m.addAction("コピーしたページを後ろに貼り付け", tab.paste_pages)
+        pa.setEnabled(tab.clipboard_has_pages())
+        m.addSeparator()
         self._fill(m, (self.a_delete, None, self.a_rot_cw, self.a_rot_ccw, None, self.a_extract,
                        self.a_blank, self.a_ins_images, self.a_ins_before, self.a_ins_after, self.a_dup, None,
                        self.a_reverse, self.a_duplex, None, self.a_select_all))

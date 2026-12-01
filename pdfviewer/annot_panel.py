@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QDialog, QDialogButtonBo
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit,
                                QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
-from .annots import LINE_ENDS
+from .annots import DASH_STYLES, LINE_ENDS
 from .document import PdfDocument
 from .theme import icon
 
@@ -132,7 +132,7 @@ class AnnotPanel(QWidget):
 class AnnotEditDialog(QDialog):
     """注釈の内容・色・太さ・不透明度を変える。"""
 
-    def __init__(self, info: dict, width: float | None, opacity: float, parent=None):
+    def __init__(self, info: dict, width: float | None, opacity: float, parent=None, dash=None, head=None):
         super().__init__(parent)
         self.setWindowTitle(f"{info['label']} を編集")
         self.setMinimumWidth(420)
@@ -149,22 +149,39 @@ class AnnotEditDialog(QDialog):
         self.width.setSingleStep(0.5)
         self.width.setSuffix(" pt")
         self.width.setValue(width if width else 1.5)
-        self.opacity = QSpinBox()
-        self.opacity.setRange(10, 100)
+        self.opacity = QSpinBox()          # 透明度（0 = 不透明、90 = ほとんど透ける）
+        self.opacity.setRange(0, 90)
         self.opacity.setSuffix(" %")
-        self.opacity.setValue(int(round(opacity * 100)))
+        self.opacity.setValue(int(round((1 - opacity) * 100)))
+        self.dash_box = dash_combo(dash or 0) if dash is not None else None
+        self.head_spin = None
+        if head is not None:
+            self.head_spin = QSpinBox()
+            self.head_spin.setRange(20, 500)
+            self.head_spin.setSingleStep(10)
+            self.head_spin.setSuffix(" %")
+            self.head_spin.setToolTip("矢印・線の端の形の大きさ（100% が標準）")
+            self.head_spin.setValue(int(round(head * 100)))
         form = QFormLayout()
+        if kind in ("measure", "measure_area"):
+            self.text.setPlainText(info["content"] or "")
+            self.text.setReadOnly(True)
+            self.text.setToolTip("結果は点と縮尺から自動で決まります（点をドラッグすると変わります）")
         form.addRow("内容", self.text)
         form.addRow("色", self.b_color)
-        if kind in ("rect", "circle", "line", "arrow", "ink"):
+        if kind in ("rect", "circle", "line", "arrow", "ink", "measure", "measure_area"):
             form.addRow("線の太さ", self.width)
+        if self.dash_box is not None:
+            form.addRow("線の種類", self.dash_box)
         self.le_start = self.le_end = None
         if kind in ("line", "arrow"):
             le = info.get("le") or (0, 0)
             self.le_start, self.le_end = line_end_combo(le[0]), line_end_combo(le[1])
             form.addRow("始点の形", self.le_start)
             form.addRow("終点の形", self.le_end)
-        form.addRow("不透明度", self.opacity)
+            if self.head_spin is not None:
+                form.addRow("端の形の大きさ", self.head_spin)
+        form.addRow("透明度", self.opacity)
         if kind == "stamp":
             self.b_color.setEnabled(False)
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -183,9 +200,40 @@ class AnnotEditDialog(QDialog):
 
     def values(self) -> dict:
         return {"text": self.text.toPlainText(), "color": self.color,
-                "width": self.width.value() if self.kind in ("rect", "circle", "line", "arrow", "ink") else None,
-                "opacity": self.opacity.value() / 100,
+                "width": self.width.value() if self.kind in ("rect", "circle", "line", "arrow", "ink", "measure", "measure_area") else None,
+                "opacity": 1 - self.opacity.value() / 100,
+                "dash": self.dash_box.currentData() if self.dash_box is not None else None,
+                "head": self.head_spin.value() / 100 if self.head_spin is not None else None,
                 "le": (self.le_start.currentData(), self.le_end.currentData()) if self.le_start else None}
+
+
+def dash_icon(index: int, size: int = 20) -> QIcon:
+    """線の種類の小さな絵。"""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPen
+    pm = QPixmap(size * 3, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    pen = QPen(QColor(60, 60, 60), 2.0)
+    pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    d = [v for v in DASH_STYLES[index][1]]
+    if d:
+        pen.setDashPattern([float(v) for v in d])
+    p.setPen(pen)
+    p.drawLine(QPointF(3, size / 2), QPointF(size * 3 - 3, size / 2))
+    p.end()
+    return QIcon(pm)
+
+
+def dash_combo(value: int = 0, compact: bool = False):
+    """線の種類を選ぶコンボボックス（絵つき）。"""
+    from PySide6.QtWidgets import QComboBox
+    box = QComboBox()
+    for k, (name, _d) in enumerate(DASH_STYLES):
+        box.addItem(dash_icon(k), "" if compact else name, k)
+        box.setItemData(box.count() - 1, name, Qt.ItemDataRole.ToolTipRole)
+    box.setCurrentIndex(max(0, box.findData(value)))
+    return box
 
 
 def line_end_combo(value: int = 0, compact: bool = False):

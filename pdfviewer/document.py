@@ -164,6 +164,7 @@ class PdfDocument:
         self.annots: dict = {}
         self._annot_orig: dict = {}   # 元からある注釈の、最初に変更する前の属性
         self._key_xref: dict = {}     # 追加した注釈のキー -> 今の xref
+        self._aux_xref: dict = {}     # 距離・面積の注釈のキー -> 結果の札（テキストボックス）の xref
         self._annot_seq = 0
         self.show_annots = True       # 注釈を表示するか（A08）
         self._listeners: list[Callable[[], None]] = []
@@ -1370,9 +1371,16 @@ class PdfDocument:
                     a = A.find(page, self._key_xref.pop(key))
                     if a is not None:
                         page.delete_annot(a)
+                    lab = self._aux_xref.pop(key, None)
+                    if lab is not None:
+                        a = A.find(page, lab)
+                        if a is not None:
+                            page.delete_annot(a)
                 if new_v is not None:
                     page = self.sources[new_v.src].doc[new_v.index]
                     self._key_xref[key] = A.create(page, new_v)
+                    if new_v.kind in A.MEASURE_KINDS:
+                        self._aux_xref[key] = A.create_label(page, new_v)
                 self._bump(spec.src, spec.index)
                 if new_v is not None:
                     self._bump(new_v.src, new_v.index)
@@ -1399,8 +1407,10 @@ class PdfDocument:
         page = self.sources[ref.src].doc[ref.index]
         m = page.rotation_matrix
         out = []
+        labels = {x for k, x in self._aux_xref.items()          # 距離・面積の札は、線の注釈の一部として扱う
+                  if self.annots.get(k) is not None and (self.annots[k].src, self.annots[k].index) == (ref.src, ref.index)}
         for a in page.annots():
-            if a.type[0] in A.SKIP_TYPES:
+            if a.type[0] in A.SKIP_TYPES or a.xref in labels:
                 continue
             key = self._key_for(ref.src, ref.index, a.xref)
             if key.startswith("x"):
@@ -1414,7 +1424,9 @@ class PdfDocument:
             info = a.info or {}
             colors = a.colors or {}
             points, le = None, None
-            if kind in ("line", "arrow"):   # 線の両端（表示と同じ座標系）と端の形
+            if kind in A.MEASURE_KINDS and spec is not None:     # 距離・面積: すべての点
+                points = tuple(tuple(fitz.Point(q) * m) for q in spec.points)
+            elif kind in ("line", "arrow"):   # 線の両端（表示と同じ座標系）と端の形
                 v = list(spec.points) if spec is not None else (a.vertices or [])[:2]
                 if len(v) == 2:
                     points = tuple(tuple(fitz.Point(q) * m) for q in v)
@@ -1425,6 +1437,13 @@ class PdfDocument:
                 "author": info.get("title", ""), "color": tuple(colors.get("stroke") or colors.get("fill") or ()),
                 "movable": key.startswith("n") or kind in A.MOVABLE or kind == "line",
                 "editable": kind != "other", "points": points, "le": le,
+                "angle": spec.angle if spec is not None else 0.0,
+                "rotatable": spec is not None and kind in A.ROTATABLE,
+                # 回した注釈の、回す前の枠の四隅（表示と同じ座標系。左上・右上・左下・右下）
+                "corners": (tuple(tuple(fitz.Point(q) * m) for q in spec.corners())
+                            if spec is not None and spec.angle % 360 and kind in A.ANGLE_KINDS else None),
+                "dash": spec.dash if spec is not None and kind in A.STYLED_KINDS else None,
+                "head": spec.head if spec is not None and kind in ("line", "arrow") else None,
                 "width": float((a.border or {}).get("width") or 0),
                 "opacity": float(a.opacity if a.opacity is not None and a.opacity >= 0 else 1),
             })
@@ -1447,6 +1466,60 @@ class PdfDocument:
         self._apply(f"{A.KIND_LABELS.get(spec.kind, '注釈')}を追加", annots=annots)
         return key
 
+    def duplicate_annot(self, key: str, move: tuple = (0.0, 0.0)) -> str | None:
+        """このアプリで追加した注釈を複製する（move は回転前のページ座標での移動量）。元からある注釈は None。"""
+        spec = self.annots.get(key) if key.startswith("n") else None
+        if spec is None:
+            return None
+        self._annot_seq += 1
+        new_key = f"n{self._annot_seq}"
+        annots = dict(self.annots)
+        annots[new_key] = spec.moved(*move)
+        self._apply(f"{A.KIND_LABELS.get(spec.kind, '注釈')}を複製", annots=annots)
+        return new_key
+
+    def rotate_annot(self, key: str, degrees: float, pivot: tuple | None = None) -> bool:
+        """このアプリで追加した注釈を degrees 度（時計回り）回す。pivot は回転前のページ座標（省略で注釈の中心）。
+        回せない注釈（元からあるもの・文字など）は False。"""
+        spec = self.annots.get(key) if key.startswith("n") else None
+        if spec is None or spec.kind not in A.ROTATABLE or abs(degrees) < 1e-9:
+            return False
+        annots = dict(self.annots)
+        annots[key] = spec.rotated(degrees, pivot)
+        return self._apply(f"{A.KIND_LABELS.get(spec.kind, '注釈')}を回転", annots=annots)
+
+    def paste_annots(self, specs: Sequence["A.AnnotSpec"], i: int, move: tuple = (0.0, 0.0)) -> list[str]:
+        """コピーした注釈を i ページに貼る。座標はそのまま（同じ位置）。move は回転前のページ座標でのずらし量。
+        別の文書から来た注釈でもよい（置き先のページに付け替える）。作った注釈のキーを返す。"""
+        if not specs or not 0 <= i < len(self.pages):
+            return []
+        ref = self.pages[i]
+        annots, keys = dict(self.annots), []
+        for s in specs:
+            self._annot_seq += 1
+            key = f"n{self._annot_seq}"
+            from dataclasses import replace as _r
+            annots[key] = _r(s, src=ref.src, index=ref.index).moved(*move)
+            keys.append(key)
+        label = A.KIND_LABELS.get(specs[0].kind, "注釈") if len(specs) == 1 else "注釈"
+        self._apply(f"{label}を貼り付け", annots=annots)
+        return keys
+
+    def measure_specs(self, kind: str | None = None) -> list:
+        """追加した距離・面積の注釈 [(キー, AnnotSpec)]（kind を決めればその種類だけ）。"""
+        return [(k, v) for k, v in self.annots.items()
+                if k.startswith("n") and v is not None and v.kind in A.MEASURE_KINDS
+                and (kind is None or v.kind == kind)]
+
+    def delete_measure_annots(self) -> int:
+        """距離・面積の注釈をすべて削除する（元に戻せる）。消した数を返す。"""
+        keys = [k for k, _v in self.measure_specs()]
+        if not keys:
+            return 0
+        annots = {k: v for k, v in self.annots.items() if k not in keys}
+        self._apply("計測の結果を消す", annots=annots)
+        return len(keys)
+
     def _orig_props(self, key: str) -> tuple:
         if key not in self._annot_orig:
             src, index, xref = self._parse_key(key)
@@ -1456,9 +1529,18 @@ class PdfDocument:
             del a, page
         return self._annot_orig[key]
 
+    def resize_rotated(self, key: str, fixed: tuple, moved: tuple, desc: str = "注釈の大きさを変更") -> bool:
+        """回した注釈の大きさを、回す前の枠の向きのまま変える（fixed = 動かさない角、moved = つかんだ角。回転前のページ座標）。"""
+        spec = self.annots.get(key) if key.startswith("n") else None
+        if spec is None or spec.kind not in A.ANGLE_KINDS:
+            return False
+        annots = dict(self.annots)
+        annots[key] = spec.resized_rotated(fixed, moved)
+        return self._apply(desc, annots=annots)
+
     def update_annot(self, key: str, *, move: tuple | None = None, color=None, fill=_KEEP,
                      width=None, opacity=None, text=None, points=None, le=None, rect=None,
-                     desc: str = "注釈を変更") -> bool:
+                     dash=None, head=None, desc: str = "注釈を変更") -> bool:
         """注釈を変更する。move は回転前のページ座標での移動量 (dx, dy)。"""
         annots = dict(self.annots)
         if key.startswith("n"):
@@ -1485,6 +1567,10 @@ class PdfDocument:
                 changes["rect"] = (min(xs), min(ys), max(xs), max(ys))
             if le is not None:
                 changes["le_start"], changes["le_end"] = int(le[0]), int(le[1])
+            if dash is not None and spec.kind in A.STYLED_KINDS:
+                changes["dash"] = int(dash)
+            if head is not None and spec.kind in ("line", "arrow"):
+                changes["head"] = max(0.2, float(head))
             from dataclasses import replace as _r
             annots[key] = _r(spec, **changes)
         else:

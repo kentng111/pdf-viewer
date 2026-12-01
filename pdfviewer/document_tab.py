@@ -4,14 +4,17 @@ from __future__ import annotations
 import os
 import uuid
 
-from PySide6.QtCore import QFileSystemWatcher, QPoint, Qt, QTimer, Signal
-from PySide6.QtWidgets import QStackedWidget
+from PySide6.QtCore import QByteArray, QFileSystemWatcher, QMimeData, QPoint, Qt, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QStackedWidget
+
+PAGES_CLIP_MIME = "application/x-pdfviewer-pages-clip"   # クリップボードに置くコピーしたページ（PDF データ）
 from PySide6.QtWidgets import (QFileDialog, QInputDialog, QLineEdit, QMessageBox,
                                QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from . import APP_NAME
 from .annot_panel import AnnotEditDialog, AnnotPanel
-from .annots import AnnotSpec
+from . import annots as annots_mod
+from .annots import STYLED_KINDS, AnnotSpec
 from .dialogs import (CropDialog, NupDialog, PageNumberDialog, ResizeDialog, WatermarkDialog)
 from .dialogs import LinkDialog, PutTextDialog
 from .dialogs import (AttachmentsDialog, BlankPageDialog, CompressDialog, DuplexDialog,
@@ -107,6 +110,7 @@ class DocumentTab(QWidget):
         self.line_ends = lambda kind: (0, 4 if kind == "arrow" else 0)   # 主ウィンドウが設定
         # 主ウィンドウが設定する: 種類 -> (色, 太さ) / スタンプ画像 (PNG, 縦横比) / 作成者名
         self.annot_style = lambda kind: ((1.0, 0.0, 0.0), 1.5)
+        self.draw_extras = lambda kind: {}       # 主ウィンドウが設定: 新しく描く図形の 透明度(opacity)・線の種類(dash)・矢印の大きさ(head)
         self.stamp_provider = lambda: None
         self.annot_author = ""
         self.make_backup = True      # 主ウィンドウが設定する
@@ -239,6 +243,8 @@ class DocumentTab(QWidget):
                                               if v.doc is self.doc else None)
         v.formFieldClicked.connect(self._on_form_clicked)
         for sig, name in ((v.annotRequested, "_on_annot_requested"), (v.annotMoveRequested, "_on_annot_move"),
+                          (v.annotCopyRequested, "_on_annot_copy"), (v.annotRotateRequested, "_on_annot_rotate"),
+                          (v.annotRotResizeRequested, "_on_annot_rot_resize"),
                           (v.annotEditRequested, "edit_annot"), (v.annotDeleteRequested, "delete_annot"),
                           (v.annotEndpointRequested, "_on_annot_endpoint"),
                           (v.annotResizeRequested, "_on_annot_resize"), (v.linkEditRequested, "edit_link")):
@@ -1056,6 +1062,12 @@ class DocumentTab(QWidget):
             le0, le1 = self.line_ends(kind)
             spec = AnnotSpec(kind, rect=(min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1])),
                              points=(p0, p1), le_start=le0, le_end=le1, **common)
+        elif kind in ("measure", "measure_area"):      # 距離・面積（data = 点のリスト）
+            pts = tuple(self.doc.to_unrotated(i, *q) for q in data)
+            xs, ys = zip(*pts)
+            scale = (self._event_view or self.view).meas.mm_per_pt or 0.0
+            spec = AnnotSpec(kind, rect=(min(xs), min(ys), max(xs), max(ys)), points=pts,
+                             scale=float(scale), **dict(common, width=max(1.0, float(width))))
         elif kind == "ink":
             pts, last = [], None
             for x, y in data:              # 近すぎる点は間引く
@@ -1097,16 +1109,141 @@ class DocumentTab(QWidget):
             spec = AnnotSpec(kind, rect=rect, image=png, **common)
         else:
             return
+        if spec.kind in STYLED_KINDS:
+            from dataclasses import replace as _replace
+            spec = _replace(spec, **self.draw_extras(spec.kind))
         key = self.doc.add_annot(spec)
         self._after_annot(key)
         ev = self._event_view or self.view
         ev.select_annot_key(key, i, scroll=False) if ev._tool == "hand" else None
+        if kind in ("measure", "measure_area"):
+            from .annots import measure_text
+            from .measure_calc import total_text
+            mode = "area" if kind == "measure_area" else "length"
+            total = total_text(mode, [list(v.points) for _k, v in self.doc.measure_specs(kind)], spec.scale)
+            self.message.emit(f"{'面積' if mode == 'area' else '距離'} {measure_text(spec)}"
+                              + (f"　{total}" if total else "") + "　（点をドラッグで変更 / Ctrl+ドラッグで複製）", 8000)
 
     def _on_annot_move(self, key, i: int, p0, p1):
         a0 = self.doc.to_unrotated(i, *p0)
         a1 = self.doc.to_unrotated(i, *p1)
         if self.doc.update_annot(key, move=(a1[0] - a0[0], a1[1] - a0[1]), desc="注釈を移動"):
             self._after_annot(key)
+
+    def _on_annot_copy(self, key, i: int, p0, p1):
+        """Ctrl+ドラッグ: 注釈を複製して、複製した方を選んだ状態にする。"""
+        a0 = self.doc.to_unrotated(i, *p0)
+        a1 = self.doc.to_unrotated(i, *p1)
+        new = self.doc.duplicate_annot(key, (a1[0] - a0[0], a1[1] - a0[1]))
+        if new is None:
+            self.message.emit("元からある注釈は複製できません", 4000)
+            return
+        self._after_annot(new)
+        (self._event_view or self.view).select_annot_key(new, i, scroll=False)
+        self.message.emit("注釈を複製しました（Ctrl+Z で元に戻せます）", 4000)
+
+    def _on_annot_rotate(self, key, i: int, degrees: float, pivot):
+        """注釈をつまみで回した（pivot は表示と同じ座標系の回転の中心）。"""
+        if self.doc.rotate_annot(key, degrees, self.doc.to_unrotated(i, *pivot)):
+            self._after_annot(key)
+            (self._event_view or self.view).select_annot_key(key, i, scroll=False)
+
+    def _on_annot_rot_resize(self, key, i: int, fixed, moved):
+        """回した注釈の角をつかんで大きさを変えた（回す前の枠の向きのまま）。"""
+        if self.doc.resize_rotated(key, self.doc.to_unrotated(i, *fixed), self.doc.to_unrotated(i, *moved)):
+            self._after_annot(key)
+            (self._event_view or self.view).select_annot_key(key, i, scroll=False)
+
+    def copy_annot(self, view: PageView | None = None) -> bool:
+        """選んでいる注釈をコピーする（Ctrl+V で同じ位置に貼れる）。選んでいなければ False。"""
+        v = view or self.active_view
+        sel = v.selected_annot()
+        if sel is None:
+            return False
+        owner = self._owner_of(v)
+        spec = owner.doc.annot_spec(sel["key"])
+        if spec is None:
+            self.message.emit("元からある注釈はコピーできません（このアプリで追加した注釈はコピーできます）", 5000)
+            return True
+        ref = owner.doc.pages[sel["page"]]
+        annots_mod.CLIP.update(specs=[spec], origin=(id(owner.doc), ref.src, ref.index), pasted=0)
+        self.message.emit("注釈をコピーしました（別のページを開いて Ctrl+V で同じ位置に貼り付けられます）", 5000)
+        return True
+
+    def paste_annot(self, view: PageView | None = None) -> bool:
+        """コピーした注釈を、いま見ているページの同じ位置に貼る。同じページに貼るときだけ少しずらす。"""
+        v = view or self.active_view
+        clip = annots_mod.CLIP
+        if not clip["specs"]:
+            self.message.emit("貼り付ける注釈がありません（注釈を選んで Ctrl+C でコピーします）", 4000)
+            return False
+        owner = self._owner_of(v)
+        i = v.current_page()
+        if not 0 <= i < owner.doc.page_count:
+            return False
+        ref = owner.doc.pages[i]
+        same = clip["origin"] == (id(owner.doc), ref.src, ref.index)
+        if same:
+            clip["pasted"] += 1
+        d = 12.0 * clip["pasted"] if same else 0.0
+        keys = owner.doc.paste_annots(clip["specs"], i, (d, d))
+        if not keys:
+            return False
+        owner._after_annot(keys[-1])
+        v.select_annot_key(keys[-1], i, scroll=False)
+        self.message.emit(f"{i + 1} ページに注釈を貼り付けました"
+                          + ("（同じページなので少しずらしました）" if same else "（同じ位置）")
+                          + "（Ctrl+Z で元に戻せます）", 5000)
+        return True
+
+    # ---- ページのコピー＆貼り付け（左のページ一覧で Ctrl+C / Ctrl+V。別のウィンドウの PDF にも貼れる）
+    def pages_focused(self) -> bool:
+        """左のページ一覧（サイドバー・一覧ビュー）にキー入力の焦点があるか。"""
+        fw = QApplication.focusWidget()
+        return fw is not None and fw in (self.thumbs, self.grid.list)
+
+    def copy_pages(self) -> bool:
+        """選んでいるページをクリップボードへ（その時点の見た目のまま PDF データで）。"""
+        rows = self.thumbs.selected_rows()
+        if not rows:
+            self.message.emit("コピーするページが選択されていません", 4000)
+            return False
+        out = self.doc.build(rows, with_toc=False)
+        try:
+            data = out.tobytes(garbage=1, deflate=True)
+        finally:
+            out.close()
+        md = QMimeData()
+        md.setData(PAGES_CLIP_MIME, QByteArray(data))
+        QApplication.clipboard().setMimeData(md)
+        self.message.emit(f"{len(rows)} ページをコピーしました（別の PDF のページ一覧で Ctrl+V で、"
+                          "選んだページの後ろに貼り付けられます）", 5000)
+        return True
+
+    @staticmethod
+    def clipboard_has_pages() -> bool:
+        return QApplication.clipboard().mimeData().hasFormat(PAGES_CLIP_MIME)
+
+    def paste_pages(self) -> bool:
+        """コピーしたページを、選んでいるページの後ろ（選択がなければ末尾）に入れる。"""
+        md = QApplication.clipboard().mimeData()
+        data = bytes(md.data(PAGES_CLIP_MIME)) if md.hasFormat(PAGES_CLIP_MIME) else b""
+        if not data:
+            self.message.emit("貼り付けるページがありません（ページ一覧でページを選んで Ctrl+C でコピーします）", 4000)
+            return False
+        rows = self.thumbs.selected_rows()
+        at = rows[-1] + 1 if rows else self.doc.page_count
+        self.receive_pdf_data(data, at, -1)
+        return True
+
+    def clear_measure_annots(self) -> int:
+        """距離・面積の注釈をすべて消す。"""
+        n = self.doc.delete_measure_annots()
+        if n:
+            self._each_view(lambda v: v.select_annot(None))
+            self._after_annot()
+            self.message.emit(f"距離・面積を {n} 件消しました（Ctrl+Z で元に戻せます）", 4000)
+        return n
 
     def _on_annot_endpoint(self, key, i: int, which: int, pt):
         info = self._annot_info(key)
@@ -1134,12 +1271,14 @@ class DocumentTab(QWidget):
         spec = self.doc.annot_spec(key)
         width = spec.width if spec else (info.get("width") or None)
         opacity = spec.opacity if spec else info.get("opacity", 1.0)
-        dlg = AnnotEditDialog(info, width, opacity, self)
+        dlg = AnnotEditDialog(info, width, opacity, self,
+                              dash=info.get("dash"), head=info.get("head"))
         if not dlg.exec():
             return
         v = dlg.values()
         if self.doc.update_annot(key, color=v["color"] if info["kind"] != "stamp" else None,
                                  width=v["width"], opacity=v["opacity"], text=v["text"], le=v.get("le"),
+                                 dash=v.get("dash"), head=v.get("head"),
                                  desc=f"{info['label']}を編集"):
             self._after_annot(key)
 

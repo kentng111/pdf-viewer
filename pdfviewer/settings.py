@@ -38,7 +38,12 @@ DEFAULTS: dict = {
     "autosave_sec": 60,           # 自動保存の間隔（秒）
     "annot_colors": {},           # 注釈の種類ごとの色（未設定は既定の色）
     "annot_width": 1.5,           # 線の太さ（pt）
+    "annot_opacity": 1.0,         # 新しく描く図形の不透明度（1.0 = 不透明。蛍光ペンの色は 0.4）
+    "annot_dash": 0,              # 線の種類（annots.DASH_STYLES の番号）
+    "annot_head": 1.0,            # 矢印の先の大きさ（標準 = 1.0 の何倍か）
     "annot_author": "",           # 注釈の作成者名（空なら Windows のユーザー名）
+    "update_repo": "",            # 更新を取ってくる GitHub のリポジトリ（ユーザー名/リポジトリ名）
+    "update_auto": True,          # 起動時に新しい版がないか調べる（リポジトリを入れたときだけ）
     "annot_toolbar": False,       # 注釈ツールバーを表示（初期はオフ）
     "tb_cover_added": False,      # ツールバーに表紙の切り替えを一度追加した
     "annot_tb_migrated": False,   # 注釈ツールバーのボタン追加・初期オフへの切り替えを一度行った（v0.11.0）
@@ -63,6 +68,9 @@ DEFAULTS: dict = {
     "present_auto_sec": 0,        # 自動送り（秒。0 でしない）
     "present_loop": False,        # 自動送りで最後まで行ったら最初に戻る
     "laser_color": "#ff2020",
+    "laser_tool_color": "#ff2020",  # レーザーポインター（ツール）の色。注釈の色・プレゼンのレーザーとは別
+    "annot_tools_pos": None,      # 注釈ツールウィンドウの位置 [x, y]
+    "laser_seconds": 1.5,         # レーザーポインター（ツール）の軌跡が消えるまでの秒数
     "session": {},                # {"files": [...], "current": パス}
     "auto_reload": True,
     "sidebar_tab": 0,             # 0=ページ 1=しおり

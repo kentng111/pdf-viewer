@@ -576,6 +576,17 @@ def _draw(p: QPainter, name: str, c: QColor):
         p.setPen(QPen(ACCENT, 2.4))
         p.drawLine(21, 21, 29, 29)
         p.drawLine(29, 21, 21, 29)
+    elif n == "laser":            # レーザーポインター（光の点と消えていく軌跡）
+        p.setPen(QPen(ACCENT, 1.6))
+        p.drawLine(5, 26, 10, 21)
+        p.setPen(QPen(ACCENT, 2.4))
+        p.drawLine(10, 21, 16, 15)
+        p.setPen(QPen(ACCENT, 3.4))
+        p.drawLine(16, 15, 21, 10)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(ACCENT)
+        p.drawEllipse(QPointF(24, 7), 4.5, 4.5)
+        p.setBrush(Qt.BrushStyle.NoBrush)
     elif n == "quit":
         p.drawRect(4, 4, 16, 24)
         _arrow(p, 14, 16, 29, 16, 4)

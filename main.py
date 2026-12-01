@@ -100,6 +100,7 @@ def main() -> int:
                                                  win.current_tab().view.zoom_percent())
     from PySide6.QtCore import QTimer
     QTimer.singleShot(300, win.check_recovery)
+    QTimer.singleShot(2000, win._startup_update_check)
     return app.exec()
 
 

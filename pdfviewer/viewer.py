@@ -11,17 +11,21 @@
 """
 from __future__ import annotations
 
+import math
 import os
+import time
 from collections import OrderedDict
 
 import pymupdf as fitz
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QDesktopServices, QGuiApplication, QImage,
-                           QKeySequence, QPainter, QPen, QPixmap)
+                           QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QAbstractScrollArea, QMenu
 
+from .annots import DASH_STYLES, STYLED_KINDS
 from .document import PageRef, PdfDocument
 from .measure import Measurements, snap_angle
+from .measure_calc import SNAP_DEG, square_corner
 
 PT_TO_PX = 96 / 72          # 100% = 実寸（96dpi の論理ピクセル）
 GAP = 10                    # 行と行・周囲の余白（論理px）
@@ -44,7 +48,10 @@ TEXT_TOOLS = ("text", "highlight", "underline", "strikeout")     # 文字を選�
 CONTENT_TOOLS = ("redact", "whiteout", "put_text", "put_image", "link", "zoom")
 DRAW_TOOLS = ("note", "freetext", "rect", "circle", "line", "arrow", "ink", "stamp") + CONTENT_TOOLS
 MEASURE_TOOLS = ("measure", "measure_area")         # 計測（長さ / 面積）。点を順にクリックして測る
-ALL_TOOLS = ("hand", "area") + TEXT_TOOLS + DRAW_TOOLS + MEASURE_TOOLS
+LASER_TOOL = "laser"                                 # レーザーポインター（ドラッグした軌跡が少しして消える。PDF には残らない）
+SHIFT_SHAPES = ("rect", "circle")                    # Shift で正方形・正円になる
+SHIFT_LINES = ("line", "arrow")                      # Shift で 15° ずつに寄る
+ALL_TOOLS = ("hand", "area") + TEXT_TOOLS + DRAW_TOOLS + MEASURE_TOOLS + (LASER_TOOL,)
 
 PAGE_PAPER = {"normal": QColor(255, 255, 255), "invert": QColor(0, 0, 0),
               "dark": QColor(0x1F, 0x21, 0x25), "sepia": QColor(0xF4, 0xEC, 0xD8)}
@@ -93,8 +100,11 @@ class PageView(QAbstractScrollArea):
     annotMoveRequested = Signal(object, int, object, object)   # (キー, ページ, 始点, 終点)
     annotEditRequested = Signal(object)
     annotDeleteRequested = Signal(object)
+    annotCopyRequested = Signal(object, int, object, object)    # Ctrl+ドラッグで複製 (キー, ページ, 始点, 終点)
     annotEndpointRequested = Signal(object, int, int, object)   # (キー, ページ, 0=始点/1=終点, 新しい位置)
     annotResizeRequested = Signal(object, int, object)          # (キー, ページ, 新しい矩形・表示座標)
+    annotRotResizeRequested = Signal(object, int, object, object)   # 回した注釈の大きさ変更 (キー, ページ, 動かさない角, つかんだ角・表示座標)
+    annotRotateRequested = Signal(object, int, float, object)   # (キー, ページ, 回す角度（時計回り・度）, 回転の中心・表示座標)
     measureScaleNeeded = Signal()                               # 縮尺が未設定のまま計測を始めようとした
     measureCalibrated = Signal(float)                           # 縮尺を決める2点を測り終えた（ページ上の長さ pt）
     linkEditRequested = Signal(int, object)                     # リンクツールで既存のリンクをクリック
@@ -126,6 +136,8 @@ class PageView(QAbstractScrollArea):
         self.form_hit = None   # (ページ, x, y) -> 入力欄のキー or None を返す関数（タブが設定）
         self.annot_color = QColor(230, 30, 30)   # 描画中のプレビューに使う色・太さ
         self.annot_width = 1.5
+        self.annot_alpha = 1.0                   # 描画中のプレビューの不透明度・線の種類（DASH_STYLES の番号）
+        self.annot_dash = 0
         self.meas = Measurements()               # 計測（縮尺・結果）
         self._shape: dict | None = None          # 描画中の図形 {page, kind, pts(文書座標)}
         self._sel_annot: dict | None = None      # 選択中の注釈（page_annots の要素）
@@ -133,6 +145,15 @@ class PageView(QAbstractScrollArea):
         self._annot_offset = QPoint(0, 0)
         self._end_drag: tuple | None = None      # (注釈, 0/1, 今の位置) 線の端をつかんで動かす
         self._resize_drag: tuple | None = None   # (注釈, 角 0..3, 今の位置) 角をつかんで大きさを変える
+        self._rot_drag: dict | None = None       # 回すつまみをつかんでいる間 {a, center, start, delta}
+        self.laser_color = QColor(255, 32, 32)    # レーザーポインター
+        self.laser_life = 1.5                    # 軌跡が消えるまでの秒数
+        self._laser_strokes: list[list[tuple]] = []   # [[(x, y, 時刻)...]...] 文書座標
+        self._laser_down = False
+        self._line_pending: dict | None = None   # 線・矢印: 始点をクリックして終点を待っている
+        self._laser_hover: QPointF | None = None
+        self._laser_timer = QTimer(self, interval=16)
+        self._laser_timer.timeout.connect(self._laser_tick)
         self._nav_on = True                      # ナビゲーター（拡大時の全体表示）
         self._nav_drag = False
         self._nav_cache: dict = {}
@@ -333,6 +354,11 @@ class PageView(QAbstractScrollArea):
         """hand: ドラッグでスクロール / text: 文字を選択 / area: 範囲を画像でコピー"""
         self._tool = tool if tool in ALL_TOOLS else "hand"
         self._hand = self._tool == "hand"
+        self._line_pending = None
+        if self._tool != LASER_TOOL:
+            self._laser_strokes.clear()
+            self._laser_down, self._laser_hover = False, None
+            self._laser_timer.stop()
         if self._tool not in MEASURE_TOOLS:
             self.meas.cancel()           # 計測の途中は捨てる（測り終えたものは残る）
             self.viewport().update()
@@ -901,6 +927,10 @@ class PageView(QAbstractScrollArea):
             return super().keyPressEvent(e)
         if e.matches(QKeySequence.StandardKey.SelectAll):
             return self.select_all_page()
+        if key == Qt.Key.Key_Escape and self._line_pending is not None:
+            self._line_pending = None
+            self.message.emit("やめました")
+            return self.viewport().update()
         if self._tool in MEASURE_TOOLS and (self.meas.cur is not None or self.meas.calibrating):
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 return self._measure_finish()
@@ -966,7 +996,9 @@ class PageView(QAbstractScrollArea):
 
     # ---- マウス（手のひらツール・リンク）
     def _update_cursor(self, link: bool = False):
-        if link:
+        if self._tool == LASER_TOOL:
+            shape = Qt.CursorShape.BlankCursor        # 代わりに光の点を描く
+        elif link:
             shape = Qt.CursorShape.PointingHandCursor
         elif self._dragging:
             shape = Qt.CursorShape.ClosedHandCursor
@@ -1017,6 +1049,11 @@ class PageView(QAbstractScrollArea):
             self._press = (pos, self.horizontalScrollBar().value(),
                            self.verticalScrollBar().value(), link, e.button())
             self._dragging = False
+            if e.button() == Qt.MouseButton.LeftButton and self._tool == LASER_TOOL:
+                self._press = None
+                self._laser_begin(pos)
+                e.accept()
+                return
             if e.button() == Qt.MouseButton.LeftButton and self._tool in MEASURE_TOOLS:
                 self._press = None
                 self._measure_click(pos, e.modifiers())
@@ -1024,12 +1061,30 @@ class PageView(QAbstractScrollArea):
                 return
             if e.button() == Qt.MouseButton.LeftButton and self._tool in DRAW_TOOLS:
                 hit = self._hit(pos)
+                pend, self._line_pending = self._line_pending, None
+                if pend is not None and hit and hit[0] == pend["page"] and self._tool == pend["kind"]:
+                    # 線・矢印の終点のクリック（始点をクリックしたあと）
+                    dp = QPointF(pos.x() - self._ox(), pos.y() - self._oy())
+                    pend["pts"][1] = self._constrain(pend["kind"], pend["pts"][0], dp, e.modifiers())
+                    self._press = None
+                    self._finish_shape(pend)
+                    self.viewport().update()
+                    e.accept()
+                    return
                 if hit:
                     dp = QPointF(pos.x() - self._ox(), pos.y() - self._oy())
                     self._shape = {"page": hit[0], "kind": self._tool, "pts": [dp, dp]}
                 e.accept()
                 return
             if e.button() == Qt.MouseButton.LeftButton and self._tool == "hand":
+                rg = self._rotate_geom(self._sel_annot)
+                if rg is not None and (rg[1] - QPointF(pos)).manhattanLength() <= 12:
+                    c = rg[0]
+                    self._rot_drag = {"a": self._sel_annot, "center": c, "delta": 0.0,
+                                      "start": self._screen_angle(c, QPointF(pos))}
+                    self._press = (pos, 0, 0, None, e.button())
+                    e.accept()
+                    return
                 h = self._endpoint_at(pos)
                 if h is not None:
                     self._end_drag = (h[0], h[1], pos)
@@ -1078,6 +1133,15 @@ class PageView(QAbstractScrollArea):
         if self._nav_drag:
             self._nav_scroll_to(pos)
             return
+        if self._tool == LASER_TOOL:
+            self._laser_move(pos)
+            return
+        if self._line_pending is not None:         # 始点をクリックしたあと: 終点の候補を見せる
+            pend = self._line_pending
+            dp = QPointF(pos.x() - self._ox(), pos.y() - self._oy())
+            pend["pts"][1] = self._constrain(pend["kind"], pend["pts"][0], dp, e.modifiers())
+            self.viewport().update()
+            return
         if not self._press and self._shape is None:
             g = self._nav_geom()
             if g is not None and g[1].adjusted(-6, -6, 6, 6).contains(e.position()):
@@ -1092,11 +1156,18 @@ class PageView(QAbstractScrollArea):
             if self._shape["kind"] == "ink":
                 self._shape["pts"].append(dp)
             else:
-                self._shape["pts"][1] = dp
+                self._shape["pts"][1] = self._constrain(self._shape["kind"], self._shape["pts"][0], dp, e.modifiers())
+            self.viewport().update()
+            return
+        if self._rot_drag is not None:
+            rd = self._rot_drag
+            rd["delta"] = self._rot_delta(rd, QPointF(pos), e.modifiers())
+            self._dragging = True
             self.viewport().update()
             return
         if self._end_drag is not None:
             a, which, _p = self._end_drag
+            pos = self._snap_end(a, which, pos, e.modifiers())
             self._end_drag = (a, which, pos)
             self._dragging = True
             self.viewport().update()
@@ -1107,6 +1178,11 @@ class PageView(QAbstractScrollArea):
             self._dragging = True
             self.viewport().update()
             return
+        if not self._press and self._tool == "hand":
+            rg = self._rotate_geom(self._sel_annot)
+            if rg is not None and (rg[1] - QPointF(pos)).manhattanLength() <= 12:
+                self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+                return
         if not self._press and self._tool == "hand" and self._corner_at(pos) is not None:
             c = self._corner_at(pos)[1]
             self.viewport().setCursor(Qt.CursorShape.SizeFDiagCursor if c in (0, 3)
@@ -1118,7 +1194,8 @@ class PageView(QAbstractScrollArea):
             if a["movable"] and (self._dragging or d.manhattanLength() > 3):
                 self._dragging = True
                 self._annot_offset = d
-                self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
+                copy = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
+                self.viewport().setCursor(Qt.CursorShape.DragCopyCursor if copy else Qt.CursorShape.SizeAllCursor)
                 self.viewport().update()
             return
         if self._press:
@@ -1156,6 +1233,10 @@ class PageView(QAbstractScrollArea):
         if self._nav_drag:
             self._nav_drag = False
             return
+        if self._laser_down:
+            self._laser_down = False
+            self._laser_kick()
+            return
         press, dragged = self._press, self._dragging
         self._press = None
         self._dragging = False
@@ -1163,7 +1244,25 @@ class PageView(QAbstractScrollArea):
         self._update_cursor()
         if self._shape is not None:
             shape, self._shape = self._shape, None
+            if shape["kind"] != "ink":       # 離した位置・Shift の状態で確定する
+                dp = QPointF(e.position().x() - self._ox(), e.position().y() - self._oy())
+                shape["pts"][1] = self._constrain(shape["kind"], shape["pts"][0], dp, e.modifiers())
+            if shape["kind"] in SHIFT_LINES and (shape["pts"][1] - shape["pts"][0]).manhattanLength() < 6:
+                shape["pts"][1] = QPointF(shape["pts"][0])       # クリックだけ → 始点。次のクリックが終点
+                self._line_pending = shape
+                self.message.emit("終点をクリックしてください（Shift で 15° ずつ / Esc でやめる）")
+                self.viewport().update()
+                return
             self._finish_shape(shape)
+            self.viewport().update()
+            return
+        if self._rot_drag is not None:
+            rd, self._rot_drag = self._rot_drag, None
+            rd["delta"] = self._rot_delta(rd, e.position(), e.modifiers())
+            if dragged and abs(rd["delta"]) > 1e-6:
+                a = rd["a"]
+                c = rd["center"] - QPointF(self._ox(), self._oy())
+                self.annotRotateRequested.emit(a["key"], a["page"], rd["delta"], self._doc_to_page(a["page"], c))
             self.viewport().update()
             return
         if self._end_drag is not None:
@@ -1177,7 +1276,16 @@ class PageView(QAbstractScrollArea):
         if self._resize_drag is not None:
             a, which, pos = self._resize_drag
             self._resize_drag = None
-            if dragged:
+            if dragged and a.get("corners"):          # 回した注釈: 回す前の枠の向きのまま大きさを変える
+                corners = self._corner_points(a)
+                fixed = corners[3 - which]
+                box = self._rot_resize_box(corners, which, QPointF(pos))
+                if box is not None:
+                    ox, oy = self._ox(), self._oy()
+                    self.annotRotResizeRequested.emit(
+                        a["key"], a["page"], self._doc_to_page(a["page"], fixed - QPointF(ox, oy)),
+                        self._doc_to_page(a["page"], QPointF(pos) - QPointF(ox, oy)))
+            elif dragged:
                 corners = self._corner_points(a)
                 fixed = corners[3 - which]
                 q = QRectF(fixed, QPointF(pos)).normalized()
@@ -1197,7 +1305,13 @@ class PageView(QAbstractScrollArea):
                 c = self._page_rect_to_doc(a["page"], a["rect"]).center()
                 p0 = self._doc_to_page(a["page"], c)
                 p1 = self._doc_to_page(a["page"], c + QPointF(off))
-                self.annotMoveRequested.emit(a["key"], a["page"], p0, p1)
+                if e.modifiers() & Qt.KeyboardModifier.ControlModifier:      # Ctrl+ドラッグ: 複製
+                    if str(a["key"]).startswith("n"):
+                        self.annotCopyRequested.emit(a["key"], a["page"], p0, p1)
+                    else:
+                        self.message.emit("元からある注釈は複製できません（このアプリで追加した注釈は複製できます）")
+                else:
+                    self.annotMoveRequested.emit(a["key"], a["page"], p0, p1)
             self.viewport().update()
             return
         if self._area:
@@ -1224,6 +1338,8 @@ class PageView(QAbstractScrollArea):
                 self._activate_link(*now)
 
     def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self._tool in SHIFT_LINES:
+            return self.mousePressEvent(e)           # 終点を素早くクリックしたとき
         if e.button() == Qt.MouseButton.LeftButton and self._tool in MEASURE_TOOLS:
             return self._measure_finish()          # ダブルクリック（1回目のクリックで最後の点は打ってある）
         if e.button() == Qt.MouseButton.LeftButton and self._tool == "hand":
@@ -1254,6 +1370,16 @@ class PageView(QAbstractScrollArea):
                 best = (a, r.get_area())
         return best[0] if best else None
 
+    def _display_pts(self, a, pts) -> list[QPointF]:
+        """表示と同じ座標系の点（ページ座標）→ ビューポート座標。"""
+        mat, (bx, by) = self.doc.display_transform(a["page"], self._scale, self._view_rot)
+        r = self._rects[a["page"]]
+        out = []
+        for x, y in pts:
+            q = fitz.Point(x, y) * mat
+            out.append(QPointF(q.x - bx + r.left() + self._ox(), q.y - by + r.top() + self._oy()))
+        return out
+
     def _endpoint_points(self, a) -> list[QPointF]:
         """選択中の線・矢印の両端（ビューポート座標）。"""
         if not a or not a.get("points") or self._rects[a["page"]] is None:
@@ -1269,12 +1395,64 @@ class PageView(QAbstractScrollArea):
     def _corner_points(self, a) -> list[QPointF]:
         """大きさを変えられる注釈の四隅（ビューポート座標）。左上・右上・左下・右下の順。"""
         from .annots import RESIZABLE
+        if a and a.get("corners") and 0 <= a["page"] < len(self._rects) and self._rects[a["page"]] is not None:
+            return self._display_pts(a, a["corners"])       # 回した注釈: 回す前の枠の四隅（回した向きのまま）
         if (not a or a.get("points") or a["kind"] not in RESIZABLE
                 or (a["kind"] == "ink" and not str(a["key"]).startswith("n"))
                 or not (0 <= a["page"] < len(self._rects)) or self._rects[a["page"]] is None):
             return []
         q = self._page_rect_to_doc(a["page"], a["rect"]).translated(self._ox(), self._oy())
         return [q.topLeft(), q.topRight(), q.bottomLeft(), q.bottomRight()]
+
+    ROT_HANDLE_DIST = 22        # 回すつまみを選択枠の上にどれだけ離して出すか（px）
+
+    def _rotate_geom(self, a):
+        """回せる注釈の (回転の中心, つまみの位置)（ビューポート座標）。回せなければ None。"""
+        if (not a or not a.get("rotatable") or not (0 <= a["page"] < len(self._rects))
+                or self._rects[a["page"]] is None):
+            return None
+        q = self._page_rect_to_doc(a["page"], a["rect"]).translated(self._ox(), self._oy()).adjusted(-3, -3, 3, 3)
+        c = q.center()
+        if a.get("corners"):          # 回した注釈の中心は、回す前の枠の中心（ペンの線の外枠の中心とはずれることがある）
+            pts = self._display_pts(a, a["corners"])
+            c = QPointF(sum(t.x() for t in pts) / 4, sum(t.y() for t in pts) / 4)
+        return c, QPointF(q.center().x(), q.top() - self.ROT_HANDLE_DIST)
+
+    @staticmethod
+    def _screen_angle(c: QPointF, p: QPointF) -> float:
+        """c から見た p の向き（度。y が下向きなので時計回りが正）。"""
+        return math.degrees(math.atan2(p.y() - c.y(), p.x() - c.x()))
+
+    def _rot_delta(self, rd: dict, pos: QPointF, mods) -> float:
+        """つまみをつかんで回しているときの、回した角度（時計回り・度）。Shift で注釈の向きが 15° ずつになる。"""
+        raw = self._screen_angle(rd["center"], pos) - rd["start"]
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            a = rd["a"]
+            base = float(a.get("angle") or 0.0)
+            ends = self._endpoint_points(a)
+            if len(ends) >= 2:
+                base = self._screen_angle(ends[0], ends[1])      # 線は線そのものの向きを 15° の刻みに
+            step = SNAP_DEG
+            raw = round((base + raw) / step) * step - base
+        return ((raw + 180.0) % 360.0) - 180.0
+
+    @staticmethod
+    def _rot_resize_box(corners, which: int, pos: QPointF):
+        """回した枠の角 which をつかんで pos まで動かしたときの新しい四隅（ビューポート座標。順に周る）。小さすぎると None。"""
+        c = corners
+        ux, uy = c[1].x() - c[0].x(), c[1].y() - c[0].y()
+        vx, vy = c[2].x() - c[0].x(), c[2].y() - c[0].y()
+        lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+        if lu == 0 or lv == 0:
+            return None
+        ux, uy, vx, vy = ux / lu, uy / lu, vx / lv, vy / lv
+        f = c[3 - which]
+        dx, dy = pos.x() - f.x(), pos.y() - f.y()
+        du, dv = dx * ux + dy * uy, dx * vx + dy * vy
+        if abs(du) < 4 or abs(dv) < 4:
+            return None
+        return [f, QPointF(f.x() + du * ux, f.y() + du * uy), QPointF(f.x() + du * ux + dv * vx, f.y() + du * uy + dv * vy),
+                QPointF(f.x() + dv * vx, f.y() + dv * vy)]
 
     def _corner_at(self, pos: QPoint):
         a = self._sel_annot
@@ -1380,6 +1558,9 @@ class PageView(QAbstractScrollArea):
         self.viewport().update()
 
     def leaveEvent(self, e):
+        if self._laser_hover is not None:
+            self._laser_hover = None
+            self.viewport().update()
         self.linkHovered.emit("")
         super().leaveEvent(e)
 
@@ -1562,6 +1743,7 @@ class PageView(QAbstractScrollArea):
             self._paint_overlays(p, i, ox, oy)
         self._paint_annot_overlay(p, ox, oy)
         self._paint_measure(p, ox, oy)
+        self._paint_laser(p, ox, oy)
         if self._area:
             _i, a, b = self._area
             p.setPen(QPen(QColor(31, 95, 173), 1.5, Qt.PenStyle.DashLine))
@@ -1571,6 +1753,98 @@ class PageView(QAbstractScrollArea):
         p.end()
         if need or self._prefetch_target(dpr, skey) is not None:
             self._render_timer.start()
+
+    # ---- Shift で形を整える（線は 15° ずつ、四角・円は正方形・正円）
+    def _constrain(self, kind: str, p0: QPointF, dp: QPointF, mods) -> QPointF:
+        if not mods & Qt.KeyboardModifier.ShiftModifier:
+            return dp
+        a, b = (p0.x(), p0.y()), (dp.x(), dp.y())
+        if kind in SHIFT_LINES:
+            b = snap_angle(a, b)
+        elif kind in SHIFT_SHAPES:
+            b = square_corner(a, b)
+        return QPointF(*b)
+
+    def _snap_end(self, a, which: int, pos: QPoint, mods) -> QPoint:
+        """線・距離の点をつかんで動かすとき、Shift で隣の点から 15° ずつに寄せる。"""
+        if not mods & Qt.KeyboardModifier.ShiftModifier:
+            return pos
+        ends = self._endpoint_points(a)
+        if len(ends) < 2:
+            return pos
+        o = ends[which - 1] if which > 0 else ends[1]
+        x, y = snap_angle((o.x(), o.y()), (pos.x(), pos.y()))
+        return QPoint(round(x), round(y))
+
+    # ---- レーザーポインター
+    def _laser_begin(self, pos: QPoint) -> None:
+        self._laser_down = True
+        self._laser_strokes.append([])
+        self._laser_move(pos)
+
+    def _laser_move(self, pos: QPoint) -> None:
+        self._laser_hover = QPointF(pos)
+        if self._laser_down and self._laser_strokes:
+            self._laser_strokes[-1].append((pos.x() - self._ox(), pos.y() - self._oy(), time.monotonic()))
+            self._laser_kick()
+        self.viewport().update()
+
+    def _laser_kick(self) -> None:
+        if not self._laser_timer.isActive():
+            self._laser_timer.start()
+
+    def _laser_tick(self) -> None:
+        now, life = time.monotonic(), max(0.2, self.laser_life)
+        for st in self._laser_strokes:
+            while len(st) >= 2 and now - st[1][2] >= life:     # 古い点から消す（先頭の1点は、切れ目を滑らかにするため残す）
+                st.pop(0)
+        self._laser_strokes = [st for st in self._laser_strokes if st and now - st[-1][2] < life]
+        if not self._laser_strokes and not self._laser_down:
+            self._laser_timer.stop()
+        self.viewport().update()
+
+    def _paint_laser(self, p: QPainter, ox: int, oy: int) -> None:
+        """光る線: 軌跡を1本の線として、太さの違う半透明の層を重ねる（折れ点で濃くならない）。
+        古い側から少しずつ短くなって消える。"""
+        if self._tool != LASER_TOOL:
+            return
+        now, life = time.monotonic(), max(0.2, self.laser_life)
+        col = self.laser_color
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        core = QColor(255, 255, 255, 235)
+        for st in self._laser_strokes:
+            pts = [QPointF(x + ox, y + oy) for x, y, _t in st]
+            if len(st) >= 2 and now - st[0][2] > life:            # 消える境目まで線を縮める
+                ta, tb = now - st[0][2], now - st[1][2]
+                f = (ta - life) / (ta - tb) if ta > tb else 1.0
+                pts[0] = pts[0] + (pts[1] - pts[0]) * min(1.0, max(0.0, f))
+            if len(pts) == 1:
+                pts.append(pts[0] + QPointF(0.01, 0))
+            path = QPainterPath(pts[0])
+            for q in pts[1:]:
+                path.lineTo(q)
+            for width, color in ((22.0, QColor(col.red(), col.green(), col.blue(), 34)),
+                                 (14.0, QColor(col.red(), col.green(), col.blue(), 70)),
+                                 (8.0, QColor(col.red(), col.green(), col.blue(), 150)),
+                                 (4.5, QColor(col.red(), col.green(), col.blue(), 255)),
+                                 (1.8, core)):
+                pen = QPen(color, width)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                p.setPen(pen)
+                p.drawPath(path)
+        h = self._laser_hover
+        if h is not None:                              # 光の点（押しているあいだは大きく）
+            r = 17.0 if self._laser_down else 11.0
+            g = QRadialGradient(h, r)
+            g.setColorAt(0.0, QColor(255, 255, 255, 255))
+            g.setColorAt(0.22, QColor(col.red(), col.green(), col.blue(), 255))
+            g.setColorAt(0.55, QColor(col.red(), col.green(), col.blue(), 110))
+            g.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(g)
+            p.drawEllipse(h, r, r)
 
     # ---- 計測
     def _measure_mode(self) -> str:
@@ -1585,8 +1859,6 @@ class PageView(QAbstractScrollArea):
 
     def _paint_measure(self, p: QPainter, ox: int, oy: int):
         m = self.meas
-        if not m.items and m.cur is None:
-            return
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         for i in self._visible_pages():
             if self._rects[i] is None:
@@ -1666,11 +1938,13 @@ class PageView(QAbstractScrollArea):
         done = m.finish()
         self.viewport().update()
         if done is None:
-            self.message.emit("点が足りません（長さは2点、面積は3点以上）")
+            self.message.emit("点が足りません（距離は2点、面積は3点以上）")
             return
-        text = f"{'面積' if done['mode'] == 'area' else '長さ'} {m.value_text(done)}"
-        total = m.total_text(done["mode"])
-        self.message.emit(text + (f"　{total}" if total else "") + (f"　[縮尺 {m.label}]" if m.label else ""))
+        text = f"{'面積' if done['mode'] == 'area' else '距離'} {m.value_text(done)}"
+        self.message.emit(text + (f"　[縮尺 {m.label}]" if m.label else ""))
+        # 測り終えたら注釈（距離・面積）にする。あとから点を動かしたり、複製・削除ができる
+        self.annotRequested.emit("measure_area" if done["mode"] == "area" else "measure",
+                                 done["page"], list(done["pts"]))
 
     def start_calibration(self) -> None:
         """縮尺を決めるために、長さが分かる2点をクリックしてもらう。"""
@@ -1698,7 +1972,8 @@ class PageView(QAbstractScrollArea):
                     which, cur = self._end_drag[1], self._end_drag[2]
                     ends[which] = QPointF(cur)
                     p.setPen(QPen(self.annot_color, 1.5, Qt.PenStyle.DashLine))
-                    p.drawLine(ends[0], ends[1])
+                    for q1, q2 in zip(ends, ends[1:]):
+                        p.drawLine(q1, q2)
                 off = QPointF(self._annot_offset)
                 p.setPen(QPen(QColor(31, 120, 230), 1.5))
                 p.setBrush(QColor(255, 255, 255))
@@ -1706,23 +1981,62 @@ class PageView(QAbstractScrollArea):
                     p.drawRect(QRectF(q + off - QPointF(4, 4), q + off + QPointF(4, 4)))
             else:
                 p.setPen(QPen(QColor(31, 120, 230), 1.5, Qt.PenStyle.DashLine))
-                p.drawRect(q)
                 corners = self._corner_points(a)
+                if a.get("corners") and len(corners) == 4:       # 回した注釈: 回した向きの枠
+                    off0 = QPointF(self._annot_offset)
+                    p.drawPolygon([corners[0] + off0, corners[1] + off0, corners[3] + off0, corners[2] + off0])
+                else:
+                    p.drawRect(q)
                 if corners:     # 四隅のつまみ（ドラッグで大きさを変える）
                     if self._resize_drag is not None:
                         which, cur = self._resize_drag[1], self._resize_drag[2]
-                        p.drawRect(QRectF(corners[3 - which], QPointF(cur)).normalized())
+                        if a.get("corners"):
+                            box = self._rot_resize_box(corners, which, QPointF(cur))
+                            if box:
+                                p.drawPolygon(box)
+                        else:
+                            p.drawRect(QRectF(corners[3 - which], QPointF(cur)).normalized())
                     p.setPen(QPen(QColor(31, 120, 230), 1.5))
                     p.setBrush(QColor(255, 255, 255))
                     off = QPointF(self._annot_offset)
                     for c in corners:
                         p.drawRect(QRectF(c + off - QPointF(4, 4), c + off + QPointF(4, 4)))
-        sh = self._shape
+        rg = self._rotate_geom(a)
+        if rg is not None:          # 回すつまみ（選択枠の上の丸。ドラッグで回す / Shift で 15° ずつ）
+            c, h = rg
+            q0 = self._page_rect_to_doc(a["page"], a["rect"]).translated(ox, oy).adjusted(-3, -3, 3, 3)
+            rd = self._rot_drag
+            if rd is not None:
+                p.save()
+                p.translate(c)
+                p.rotate(rd["delta"])
+                p.translate(-c)
+                p.setPen(QPen(QColor(31, 120, 230), 1.5, Qt.PenStyle.DashLine))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRect(q0)
+                p.restore()
+                ang = (float(a.get("angle") or 0.0) + rd["delta"]) % 360.0
+                p.setPen(QPen(QColor(31, 120, 230)))
+                p.drawText(QPointF(h.x() + 10, h.y() + 4), f"{rd['delta']:+.0f}°（{ang:.0f}°）")
+            else:
+                p.setPen(QPen(QColor(31, 120, 230), 1.0))
+                p.drawLine(QPointF(q0.center().x(), q0.top()), h)
+            p.setPen(QPen(QColor(31, 120, 230), 1.5))
+            p.setBrush(QColor(255, 255, 255))
+            p.drawEllipse(h, 5.0, 5.0)
+        sh = self._shape or self._line_pending
         if sh is None:
             return
-        pen = QPen(self.annot_color, max(1.0, self.annot_width * self._scale / PT_TO_PX * PT_TO_PX))
+        col = QColor(self.annot_color)
+        if sh["kind"] in STYLED_KINDS:
+            col.setAlphaF(max(0.1, min(1.0, self.annot_alpha)))
+        pen = QPen(col, max(1.0, self.annot_width * self._scale / PT_TO_PX * PT_TO_PX))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        dash = DASH_STYLES[self.annot_dash][1] if sh["kind"] in STYLED_KINDS and 0 < self.annot_dash < len(DASH_STYLES) else ()
+        if dash:
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            pen.setDashPattern([float(v) for v in dash])
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
         pts = [q + QPointF(ox, oy) for q in sh["pts"]]

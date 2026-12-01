@@ -108,9 +108,13 @@ check("縮尺が view に届く", near(v.meas.mm_per_pt, M.MM_PER_PT * 100) and 
 click((100, 100))
 click((200, 100))
 click((200, 200), double=True)
-check("折れ線が確定（点は3つ）", len(v.meas.items) == 1 and len(v.meas.items[0]["pts"]) == 3)
-check("長さ 200pt × 1:100", near(v.meas.real_length(M.polyline_length(v.meas.items[0]["pts"])), 200 * M.MM_PER_PT * 100, 1e-3))
-check("結果がステータスに出る", any("長さ" in m and "m" in m for m in msgs))
+L = tab.doc.measure_specs("measure")
+check("折れ線が注釈になる（点は3つ）", len(L) == 1 and len(L[0][1].points) == 3 and v.meas.cur is None)
+check("長さ 200pt × 1:100", near(M.polyline_length(L[0][1].points) * L[0][1].scale, 200 * M.MM_PER_PT * 100, 1e-3))
+check("結果がステータスに出る", any("距離" in m and "m" in m for m in msgs))
+check("注釈の一覧にも出る", any(a["kind"] == "measure" for a in tab.doc.all_annots()))
+check("PDF の中の注釈に結果の文字が入る", any("mm" in (a.info.get("content") or "")
+      for a in tab.doc.sources[tab.doc.pages[0].src].doc[0].annots()))
 
 # 面積: 100pt × 100pt の四角（最初の点の近くをクリックして閉じる）
 w.tool_actions["measure_area"].trigger()
@@ -119,16 +123,20 @@ for pt in ((300, 300), (400, 300), (400, 400), (300, 400)):
     click(pt)
 check("面積は途中", v.meas.cur is not None and len(v.meas.cur["pts"]) == 4)
 click((300, 300))
-check("最初の点で閉じて確定", v.meas.cur is None and len(v.meas.items) == 2 and v.meas.items[1]["mode"] == "area")
-ar = v.meas.real_area(M.polygon_area(v.meas.items[1]["pts"]))
-check("面積 100pt角 × 1:100 = 約 12.45㎡", near(ar / 1e6, (100 * M.MM_PER_PT * 100 / 1000) ** 2, 0.05))
-check("面積の文字に ㎡ と 坪", "㎡" in v.meas.value_text(v.meas.items[1]) and "坪" in v.meas.value_text(v.meas.items[1]))
+A1 = tab.doc.measure_specs("measure_area")
+check("最初の点で閉じて面積の注釈になる", v.meas.cur is None and len(A1) == 1)
+sp = A1[0][1]
+check("面積 100pt角 × 1:100 = 約 12.45㎡", near(M.polygon_area(sp.points) * sp.scale ** 2 / 1e6, (100 * M.MM_PER_PT * 100 / 1000) ** 2, 0.05))
+from pdfviewer.annots import measure_text
+check("面積の文字に ㎡ と 坪", "㎡" in measure_text(sp) and "坪" in measure_text(sp))
 
 # 2つ目の面積で合計が出る
 for pt in ((100, 500), (150, 500), (150, 550)):
     click(pt)
 click((100, 500))
-check("2件目の面積で合計が出る", "合計" in v.meas.total_text("area"))
+from pdfviewer.measure_calc import total_text
+check("2件目の面積で合計が出る", "合計" in total_text("area", [list(x.points) for _k, x in tab.doc.measure_specs("area")
+      if False] + [list(x.points) for _k, x in tab.doc.measure_specs("measure_area")], v.meas.mm_per_pt))
 
 # Backspace / Esc
 w.tool_actions["measure"].trigger()
@@ -144,10 +152,12 @@ check("Esc でやめる", v.meas.cur is None)
 # 描画で落ちない（2ページとも・回転後も）
 v.grab()
 tab.view.set_tool("hand")
-check("ツールを変えても測り終えた結果は残る", len(v.meas.items) == 3)
+check("ツールを変えても測り終えた結果は残る", len(tab.doc.measure_specs()) == 3)
 v.grab()
 w.clear_measurements()
-check("計測の結果を消す", not v.meas.items)
+check("距離・面積をすべて消す", not tab.doc.measure_specs())
+tab.doc.undo()
+check("元に戻せる", len(tab.doc.measure_specs()) == 3)
 
 # 2点から縮尺を決める: 200pt の線 = 実際 5000mm → 25mm/pt
 answers = iter([("5m", True)])

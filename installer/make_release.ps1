@@ -14,6 +14,8 @@ Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path $stage -DestinationPath $zip
 Remove-Item "$rel\_stage" -Recurse -Force
 Write-Host "Created: $zip"
+(Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() | Set-Content "$zip.sha256" -Encoding ascii   # 自動更新が確かめに使う
+Write-Host "Created: $zip.sha256"
 $cands = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
 $iscc = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($iscc) {
