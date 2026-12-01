@@ -1054,7 +1054,7 @@ class DocumentTab(QWidget):
         elif kind == "whiteout":
             spec = AnnotSpec(kind, rect=self._to_unrot_rect(i, *data), fill=(1.0, 1.0, 1.0),
                              **dict(common, color=(1.0, 1.0, 1.0), width=0.0))
-        elif kind in ("put_text", "put_image", "link"):
+        elif kind in ("erase_white", "put_text", "put_image", "link"):
             return self._content_tool(kind, i, data)
         elif kind in ("line", "arrow"):
             p0 = self.doc.to_unrotated(i, *data[0])
@@ -1598,7 +1598,11 @@ class DocumentTab(QWidget):
             (self._event_view or self.view).select_annot_key(key, i, scroll=False)
 
     def _content_tool(self, kind: str, i: int, rect):
-        if kind == "put_text":
+        if kind == "erase_white":
+            if self._edit(lambda: self.doc.erase_area(i, rect)):
+                self._after_edit(None, i)
+                self.message.emit("範囲の中身を消して白くしました（Ctrl+Z で元に戻せます）", 4000)
+        elif kind == "put_text":
             dlg = PutTextDialog(self)
             if not dlg.exec() or not dlg.text.toPlainText().strip():
                 return

@@ -849,6 +849,18 @@ class PdfDocument:
         self._apply(f"{len(idx)} ページを墨消し", new, annots=annots)
         return len(idx)
 
+    def erase_area(self, i: int, rect) -> list[int]:
+        """範囲（表示と同じ座標系）の文字・画像・図形を本当に消して白く塗る。すぐ実行（元に戻せる）。"""
+        def fn(page, _i):
+            r = self._unrot(page, fitz.Rect(rect))
+            if r.is_empty:
+                raise EditError("範囲が小さすぎます")
+            for a in list(page.annots(types=[fitz.PDF_ANNOT_REDACT])):
+                page.delete_annot(a)          # 実行前の墨消しの範囲を巻き込まない（複製側だけ）
+            page.add_redact_annot(r, fill=(1, 1, 1))
+            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+        return self._transform([i], fn, "範囲を白塗り（中身を消去）")
+
     def put_text(self, i: int, rect, text: str, fontsize: float = 12.0, color: tuple = (0, 0, 0)) -> list[int]:
         """ページの中身として文字を書き込む（注釈ではない）。rect は表示と同じ座標系。"""
         cjk = any(ord(c) > 0x2000 for c in text)

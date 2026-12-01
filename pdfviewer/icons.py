@@ -466,6 +466,15 @@ def _draw(p: QPainter, name: str, c: QColor):
         p.setPen(QPen(QColor(150, 150, 150), 1.2, Qt.PenStyle.DashLine))
         p.setBrush(QColor(255, 255, 255))
         p.drawRect(8, 11, 15, 10)
+    elif n == "erase_white":
+        _page(p, 5, 2, 22, 28)
+        p.fillRect(8, 8, 15, 3, QColor(90, 90, 90))
+        p.setPen(QPen(RED, 1.6, Qt.PenStyle.DashLine))
+        p.setBrush(QColor(255, 255, 255))
+        p.drawRect(8, 13, 15, 10)
+        p.setPen(QPen(RED, 2.2))
+        p.drawLine(11, 16, 20, 21)
+        p.drawLine(20, 16, 11, 21)
     elif n == "put_text":
         _page(p, 5, 2, 22, 28)
         _text(p, (5, 7, 22, 20), "A", 15)

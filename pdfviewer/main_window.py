@@ -45,7 +45,8 @@ ANNOT_TOOLS = ["highlight", "underline", "strikeout", "note", "freetext", "rect"
 # 第12段階: 内容の編集・拡大鏡（名前, 説明）
 CONTENT_TOOLS = {
     "redact": ("墨消し", "ドラッグした範囲を墨消しの範囲にする。「墨消しを実行」で中身ごと消える"),
-    "whiteout": ("白塗り", "ドラッグした範囲を白で隠す"),
+    "whiteout": ("白塗り", "ドラッグした範囲を白で隠す（下の文字や画像は残る）"),
+    "erase_white": ("白塗り消去", "ドラッグした範囲の文字・画像・図形を本当に消して白くする（すぐ実行。Ctrl+Z で戻せる）"),
     "put_text": ("文字の書き込み", "ドラッグした範囲に、ページの中身として文字を書き込む"),
     "put_image": ("画像の貼り付け", "ドラッグした範囲に、ページの中身として画像を貼る"),
     "link": ("リンク", "ドラッグしてリンクを作る。既存のリンクをクリックすると変更・削除"),
@@ -630,7 +631,7 @@ class MainWindow(QMainWindow):
                       self.tool_actions["hand"]])
         m = self.menuBar().addMenu("内容の編集(&C)")
         self._fill(m, [self.tool_actions["redact"], self.a_redact_hits, self.a_apply_redact, None,
-                       self.tool_actions["whiteout"], self.tool_actions["put_text"], self.tool_actions["put_image"],
+                       self.tool_actions["whiteout"], self.tool_actions["erase_white"], self.tool_actions["put_text"], self.tool_actions["put_image"],
                        None, self.tool_actions["link"], None, self.tool_actions["zoom"], self.tool_actions["hand"]])
         m = self.menuBar().addMenu("計測(&M)")
         self._fill(m, [self.tool_actions["measure"], self.tool_actions["measure_area"], None,

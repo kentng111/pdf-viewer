@@ -45,7 +45,7 @@ PAGE_COLORS = {
 }
 TEXT_TOOLS = ("text", "highlight", "underline", "strikeout")     # 文字を選ぶ操作のツール
 # 範囲をドラッグして使うツール（墨消し・白塗り・文字や画像の書き込み・リンク・拡大鏡）
-CONTENT_TOOLS = ("redact", "whiteout", "put_text", "put_image", "link", "zoom")
+CONTENT_TOOLS = ("redact", "whiteout", "erase_white", "put_text", "put_image", "link", "zoom")
 DRAW_TOOLS = ("note", "freetext", "rect", "circle", "line", "arrow", "ink", "stamp") + CONTENT_TOOLS
 MEASURE_TOOLS = ("measure", "measure_area")         # 計測（長さ / 面積）。点を順にクリックして測る
 LASER_TOOL = "laser"                                 # レーザーポインター（ドラッグした軌跡が少しして消える。PDF には残らない）
@@ -2053,9 +2053,10 @@ class PageView(QAbstractScrollArea):
         elif k == "circle":
             p.drawEllipse(QRectF(pts[0], pts[-1]).normalized())
         elif k in CONTENT_TOOLS:
-            col = {"redact": QColor(220, 0, 0), "whiteout": QColor(120, 120, 120)}.get(k, QColor(31, 120, 230))
+            col = {"redact": QColor(220, 0, 0), "whiteout": QColor(120, 120, 120),
+                   "erase_white": QColor(120, 120, 120)}.get(k, QColor(31, 120, 230))
             p.setPen(QPen(col, 1.5, Qt.PenStyle.DashLine))
-            fill = QColor(255, 255, 255, 200) if k == "whiteout" else QColor(col.red(), col.green(), col.blue(), 30)
+            fill = QColor(255, 255, 255, 200) if k in ("whiteout", "erase_white") else QColor(col.red(), col.green(), col.blue(), 30)
             p.setBrush(fill)
             p.drawRect(QRectF(pts[0], pts[-1]).normalized())
 

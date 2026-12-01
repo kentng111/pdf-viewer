@@ -149,6 +149,20 @@ def _():
 def _():
     t = tab()
     v = t.view
+    # 白塗り消去: ドラッグするとすぐ中身が消える
+    chk("erase_white" in w.tool_actions, "erase_white tool registered")
+    w.tool_actions["erase_white"].trigger()
+    drag(v, vp(v, 0, 60, 80), vp(v, 0, 500, 130))
+    ref = t.doc.pages[0]
+    chk("Secret" not in t.doc.sources[ref.src].doc[ref.index].get_text(), "erase_white removed text")
+    w.a_undo.trigger()
+    w.tool_actions["hand"].trigger()
+
+
+@s
+def _():
+    t = tab()
+    v = t.view
     # 白塗り → 手のひらで選んで角をドラッグして大きくする
     w.tool_actions["whiteout"].trigger()
     drag(v, vp(v, 0, 300, 300), vp(v, 0, 400, 350))
