@@ -37,6 +37,16 @@ for cls in (dialogs.CropDialog, dialogs.ResizeDialog, dialogs.NupDialog, dialogs
     cls.exec = lambda self: True
 QMessageBox.warning = staticmethod(lambda *a, **k: None)
 
+
+def _answer_yes(self):           # 閉じるときの「タブをすべて閉じて終了しますか？」（box.exec）で止まらないように
+    for b in self.buttons():
+        if b.text() == "はい":
+            b.click()
+    return 0
+
+
+QMessageBox.exec = _answer_yes
+
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
 theme.setup_style(app)
@@ -129,8 +139,9 @@ def run():
             log.append("NG exception " + repr(e))
         QTimer.singleShot(1000, run)
     else:
-        print("\n".join(log))
-        app.quit()
+        print("\n".join(log), flush=True)
+        print(f"OK {sum(x.startswith('OK') for x in log)} / NG {sum(x.startswith('NG') for x in log)}", flush=True)
+        os._exit(0 if not any(x.startswith("NG") for x in log) else 1)
 
 
 QTimer.singleShot(800, run)

@@ -42,6 +42,16 @@ make(B, 3, "B")
 QMessageBox.warning = staticmethod(lambda *a, **k: None)
 QMessageBox.information = staticmethod(lambda *a, **k: None)
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+
+
+def _answer_yes(self):           # 閉じるときの「タブをすべて閉じて終了しますか？」（box.exec）で止まらないように
+    for b in self.buttons():
+        if b.text() == "はい":
+            b.click()
+    return 0
+
+
+QMessageBox.exec = _answer_yes
 QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: ("", ""))
 QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: ([], ""))
 QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: ("", ""))
@@ -225,7 +235,8 @@ def run():
         QTimer.singleShot(700, run)
     else:
         print("\n".join(log), flush=True)
-        os._exit(0)
+        print(f"OK {sum(x.startswith('OK') for x in log)} / NG {sum(x.startswith('NG') for x in log)}", flush=True)
+        os._exit(0 if not any(x.startswith("NG") for x in log) else 1)
 
 
 QTimer.singleShot(800, run)
