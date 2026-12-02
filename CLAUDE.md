@@ -12,6 +12,15 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
 
 - v0.19.1: ウィンドウの最小幅を約 520 px に（画面分割で狭くできなかった）。長い説明文は `elided.ElidedLabel`（最小幅 0）か `setWordWrap(True)` にする。**1行の長い QLabel を置くとウィンドウ全体の最小幅が広がる**（隠れた QStackedWidget のページも数に入る）。テスト gui34 が 600 px 未満を確認
 
+- v0.20.0: **テキストボックスのフォント・その場で書く**。見た目（AP）は `annot_text.apply_appearance` が自分で描く
+  （一時文書に文字を書き → 使った文字だけ埋め込み → 物を `_copy_object` で写す。**元の文書にページを足したり消したりしない**:
+  ほかの Page オブジェクトが使えなくなる）。設定は注釈の `/PDF1Text`（JSON）。`AnnotSpec` に font / align / valign / halo / text_bg。
+  変更は `doc.edit_text(key, **changes)`（ファイルにあった自作のものは隠して n キーに置き換え、新しいキーを返す）。
+  入力欄は `text_editor.InlineTextEditor`（`PageView.begin_text_edit` → `textEditFinished` → `DocumentTab._on_text_done`）。
+  ツールウィンドウの欄は `text_controls.TextStyleControls`（`MainWindow._set_text_style`: 入力中 → 選択中 → 次の設定）。
+  注釈を書いたら `DocumentTab.annotPlaced` で掌ツールへ（`PLACE_ONCE_KINDS`）。レーザーは `PageView._laser_alpha` で線ごとに消える。
+  テスト test_annot_text・gui35。**実機での入力（日本語入力・フォーカス）は未確認**
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布

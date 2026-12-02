@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QHBoxLayout
 from . import APP_NAME, icons, menu_order, recovery, stamps, theme
 from .annot_panel import dash_combo, line_end_combo, swatch
 from .annot_tools import AnnotToolWindow
+from .text_controls import TextStyleControls
 from .annots import KIND_LABELS
 from .palette import CommandPalette
 from .shortcut_dialog import FIXED_KEYS, ShortcutDialog, display_label
@@ -761,6 +762,14 @@ class MainWindow(QMainWindow):
             self.opacity_box.addItem(f"{t}%" + ("（不透明）" if t == 0 else ""), t)
         self.opacity_box.activated.connect(lambda _i: self._set_opacity())
         w.add_row("透明度", self.opacity_box)
+        # ---- テキストボックス（フォント・サイズ・位置・背景・縁取り）
+        w.add_title("テキストボックス")
+        tc = self.text_ctl = TextStyleControls(w)
+        tc.changed.connect(self._set_text_style)
+        w.add_row("フォント", tc.font_box)
+        w.add_row("サイズ", tc.size_box, "位置", tc.align_widget)
+        w.add_row("背景", tc.color_buttons["fill"], "縁取り", tc.color_buttons["halo"],
+                  "文字の背景", tc.color_buttons["text_bg"])
         # ---- レーザーポインター（色・時間は注釈とは別）
         w.add_title("レーザーポインター")
         self.laser_color_btn = QToolButton(self)
@@ -1023,6 +1032,8 @@ class MainWindow(QMainWindow):
             self.laser_time_actions.get(float(s.get("laser_seconds") or 1.5), self.laser_time_actions[1.5]).setChecked(True)
             tool = s.get("tool")
             self.color_btn.setIcon(swatch(self._annot_color(self._current_annot_kind()), 18))
+            if getattr(self, "text_ctl", None) is not None:
+                self.text_ctl.set_values(self._text_style())
             k = self.width_box.findData(float(s.get("annot_width")))
             self.width_box.setCurrentIndex(max(0, k))
             st = s.get("stamp") or "approved"
@@ -1069,6 +1080,7 @@ class MainWindow(QMainWindow):
         tab.set_scroll_sync(bool(s.get("split_sync")))
         tab.annot_style = self._annot_style
         tab.draw_extras = self._draw_extras
+        tab.text_style = self._text_style
         tab.stamp_provider = self._stamp_image
         tab.annot_author = s.get("annot_author") or getpass.getuser()
         tab.make_backup = bool(s.get("make_backup"))
@@ -1233,6 +1245,7 @@ class MainWindow(QMainWindow):
         tab.pageChanged.connect(lambda i, t=tab: t is self.current_tab() and self._show_page(i))
         tab.zoomChanged.connect(lambda z, t=tab: t is self.current_tab() and self._show_zoom(z))
         tab.message.connect(self.statusBar().showMessage)
+        tab.annotPlaced.connect(lambda: self.tool_actions["hand"].trigger())
         tab.thumbMenuRequested.connect(self._thumb_menu)
         tab.viewModeChanged.connect(lambda _m, t=tab: t is self.current_tab() and self._update_mode_actions())
         tab.grid.sizeChanged.connect(lambda w: self.settings.set("grid_size", int(w)))
@@ -1296,6 +1309,9 @@ class MainWindow(QMainWindow):
 
     def _recolor_annot(self, tab: DocumentTab, v: PageView, key, rgb):
         owner = tab._owner_of(v)
+        if owner.doc.text_spec(key) is not None:
+            owner.edit_text_style(key, color=tuple(rgb))
+            return
         if owner.doc.update_annot(key, color=rgb, desc="注釈の色を変更"):
             owner._after_annot(key)
 
@@ -1790,6 +1806,43 @@ class MainWindow(QMainWindow):
             return tool
         return tool if tool in ANNOT_TOOLS else "rect"
 
+    TEXT_PREFS = {"font": "text_font", "fontsize": "text_size", "align": "text_align", "valign": "text_valign",
+                  "fill": "text_fill", "halo": "text_halo", "text_bg": "text_bg"}
+
+    def _text_style(self) -> dict:
+        """新しく書くテキストボックスの見た目（設定から）。"""
+        s = self.settings
+        out = {k: s.get(p) for k, p in self.TEXT_PREFS.items()}
+        out["font"] = out["font"] or ""
+        out["fontsize"] = float(out["fontsize"] or 12)
+        out["align"], out["valign"] = int(out["align"] or 0), int(out["valign"] or 0)
+        for k in ("fill", "halo", "text_bg"):
+            out[k] = tuple(out[k]) if out[k] else None
+        out["color"] = tuple(self._annot_color("freetext"))
+        out["opacity"] = float(s.get("annot_opacity") or 1.0)
+        out["width"] = 0.0
+        return out
+
+    def _set_text_style(self, changes: dict):
+        """ツールウィンドウのテキストボックスの設定が変わった: 書いている途中の入力欄 → 選んでいるテキストボックス →
+        次に書くものの設定 の順に効かせる（書いている途中は、次に書くものの設定も変える）。"""
+        tab = self.current_tab()
+        v = tab.active_view if tab else None
+        editing = v is not None and v.text_editor() is not None
+        if editing:
+            v.set_text_style(**changes)
+        else:
+            sel, owner = self._selected_for_edit()
+            if sel is not None and sel.get("kind") == "freetext" and owner.doc.text_spec(sel["key"]) is not None:
+                owner.edit_text_style(sel["key"], **changes)
+                return
+        for k, val in changes.items():
+            if k in self.TEXT_PREFS:
+                self.settings.set(self.TEXT_PREFS[k], list(val) if isinstance(val, tuple) else val)
+        self.settings.save()
+        if not editing:
+            self.text_ctl.set_values(self._text_style())
+
     def _draw_extras(self, kind: str) -> dict:
         """新しく描く図形の 透明度・線の種類・矢印の大きさ（設定から）。"""
         s = self.settings
@@ -1836,6 +1889,12 @@ class MainWindow(QMainWindow):
             if sel.get("head") is not None:
                 hs = float(sel["head"])
                 self.head_box.setCurrentIndex(min(range(len(HEAD_SIZES)), key=lambda k: abs(HEAD_SIZES[k] - hs)))
+            if sel.get("kind") == "freetext" and getattr(self, "text_ctl", None) is not None:
+                spec = _owner.doc.text_spec(sel["key"])
+                if spec is not None:
+                    from dataclasses import asdict
+                    self.text_ctl.set_values(asdict(spec))
+                    self.color_btn.setIcon(swatch(tuple(spec.color), 18))     # 文字の色
             tr = round((1 - float(sel.get("opacity") or 1.0)) * 100)
             self.opacity_box.setCurrentIndex(min(range(len(TRANSPARENCIES)), key=lambda k: abs(TRANSPARENCIES[k] - tr)))
         except Exception:
@@ -1872,8 +1931,18 @@ class MainWindow(QMainWindow):
         """色を変える（選んでいる注釈、なければ次から描く図形）。opacity を渡すと透明度もいっしょに（蛍光ペンの色）。"""
         tab = self.current_tab()
         sel = tab.active_view.selected_annot() if tab else None
+        if tab and tab.active_view.text_editor() is not None:      # 書いている途中の文字の色
+            tab.active_view.set_text_style(color=tuple(rgb))
+            colors = dict(self.settings.get("annot_colors") or {})
+            colors["freetext"] = list(rgb)
+            self.settings.set("annot_colors", colors)
+            return
         if sel is not None and self.settings.get("tool") == "hand":
             owner = tab.edit_tab()
+            if sel.get("kind") == "freetext" and owner.doc.text_spec(sel["key"]) is not None:
+                owner.edit_text_style(sel["key"], color=tuple(rgb),
+                                      **({"opacity": float(opacity)} if opacity is not None else {}))
+                return
             if owner.doc.update_annot(sel["key"], color=rgb, opacity=opacity, desc="注釈の色を変更"):   # 選択中の注釈の色を変える
                 owner._after_annot(sel["key"])
             return

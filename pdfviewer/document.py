@@ -1649,6 +1649,50 @@ class PdfDocument:
             annots[key] = tuple(sorted(props.items()))
         return self._apply(desc, annots=annots)
 
+    TEXT_FIELDS = ("text", "font", "fontsize", "align", "valign", "halo", "text_bg", "fill", "color", "width",
+                   "rect", "opacity")
+
+    def text_spec(self, key: str):
+        """テキストボックスの設定（AnnotSpec）。このアプリで書いたものなら、ファイルにあったものも返す。"""
+        if key.startswith("n"):
+            spec = self.annots.get(key)
+            return spec if spec is not None and spec.kind == "freetext" else None
+        src, index, xref = self._parse_key(key)
+        page = self.sources[src].doc[index]         # 注釈はページが生きている間だけ使える
+        a = A.find(page, xref)
+        if a is None or A.TYPE_KIND.get(a.type[0]) != "freetext":
+            return None
+        spec = A.text_spec(self.sources[src].doc, a)
+        from dataclasses import replace as _r
+        return _r(spec, src=src, index=index) if spec is not None else None
+
+    def edit_text(self, key: str, desc: str = "テキストボックスを変更", **changes) -> str | None:
+        """テキストボックスの文字・フォント・色・位置などを変える（changes は AnnotSpec の項目名）。
+        ファイルにあった（このアプリで書いた）ものは、このアプリの注釈に置き換えて変える。変えた後のキーを返す。"""
+        spec = self.text_spec(key)
+        if spec is None:
+            return None
+        from dataclasses import replace as _r
+        changes = {k: v for k, v in changes.items() if k in self.TEXT_FIELDS}
+        for k in ("halo", "text_bg", "fill", "color"):
+            if changes.get(k) is not None:
+                changes[k] = tuple(float(c) for c in changes[k])
+        if "rect" in changes:
+            changes["rect"] = tuple(float(v) for v in changes["rect"])
+        new = _r(spec, **changes)
+        if new == spec:
+            return key
+        annots = dict(self.annots)
+        if key.startswith("x"):              # 元の注釈は隠して（保存で取り除く）、同じものをこのアプリの注釈として作る
+            props = dict(annots.get(key) or self._orig_props(key))
+            props["hidden"] = True
+            annots[key] = tuple(sorted(props.items()))
+            self._annot_seq += 1
+            key = f"n{self._annot_seq}"
+        annots[key] = new
+        self._apply(desc, annots=annots)
+        return key
+
     def delete_annot(self, key: str) -> bool:
         annots = dict(self.annots)
         if key.startswith("n"):

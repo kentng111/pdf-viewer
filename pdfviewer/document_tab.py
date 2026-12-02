@@ -45,6 +45,11 @@ def ask_password(parent, fn, path):
                 return None
 
 
+# 書いたら掌ツールに戻る注釈（計測・レーザー・内容の編集は続けて使うので含めない）
+PLACE_ONCE_KINDS = ("highlight", "underline", "strikeout", "note", "freetext", "rect", "circle",
+                    "line", "arrow", "ink", "stamp")
+
+
 class DocumentTab(QWidget):
     stateChanged = Signal()          # タイトル・変更有無・元に戻せるか などが変わった
     pageChanged = Signal(int)
@@ -56,6 +61,7 @@ class DocumentTab(QWidget):
     viewAdded = Signal(object)                    # 分割表示で2つ目のページ表示を作った
     activeViewChanged = Signal()                  # 操作の対象になるページ表示が変わった
     splitChanged = Signal()                       # 分割表示のオン / オフ・向き・連動が変わった
+    annotPlaced = Signal()                        # 注釈を1つ書いた（主ウィンドウが掌ツールに戻す）
 
     def __init__(self, doc: PdfDocument, parent=None):
         super().__init__(parent)
@@ -110,6 +116,7 @@ class DocumentTab(QWidget):
         self.line_ends = lambda kind: (0, 4 if kind == "arrow" else 0)   # 主ウィンドウが設定
         # 主ウィンドウが設定する: 種類 -> (色, 太さ) / スタンプ画像 (PNG, 縦横比) / 作成者名
         self.annot_style = lambda kind: ((1.0, 0.0, 0.0), 1.5)
+        self.text_style = lambda: {}             # 主ウィンドウが設定: 新しく書くテキストボックスの見た目（AnnotSpec の項目名）
         self.draw_extras = lambda kind: {}       # 主ウィンドウが設定: 新しく描く図形の 透明度(opacity)・線の種類(dash)・矢印の大きさ(head)
         self.stamp_provider = lambda: None
         self.annot_author = ""
@@ -247,7 +254,8 @@ class DocumentTab(QWidget):
                           (v.annotRotResizeRequested, "_on_annot_rot_resize"),
                           (v.annotEditRequested, "edit_annot"), (v.annotDeleteRequested, "delete_annot"),
                           (v.annotEndpointRequested, "_on_annot_endpoint"),
-                          (v.annotResizeRequested, "_on_annot_resize"), (v.linkEditRequested, "edit_link")):
+                          (v.annotResizeRequested, "_on_annot_resize"), (v.linkEditRequested, "edit_link"),
+                          (v.textEditFinished, "_on_text_done")):
             sig.connect(self._route(v, name))
         v.annotSelected.connect(lambda key, v=v: key is not None and self._owner_of(v).annot_panel.select_key(key))
         v.currentPageChanged.connect(lambda i, v=v: self._on_any_view_page(v, i))
@@ -1085,16 +1093,9 @@ class DocumentTab(QWidget):
                 return
             x, y = self.doc.to_unrotated(i, *data)
             spec = AnnotSpec(kind, rect=(x, y, x + 20, y + 20), text=text, **common)
-        elif kind == "freetext":
-            text, ok = QInputDialog.getMultiLineText(self, "テキストボックス", "書き込む文字:")
-            if not ok or not text.strip():
-                return
-            r = self._to_unrot_rect(i, *data)
-            lines = max(1, text.count("\n") + 1)
-            fs = 12.0
-            if r[3] - r[1] < lines * fs * 1.4:  # 文字が収まるよう高さを広げる
-                r = (r[0], r[1], r[2], r[1] + lines * fs * 1.45 + 6)
-            spec = AnnotSpec(kind, rect=r, text=text, fontsize=fs, **dict(common, width=0))
+        elif kind == "freetext":           # その場で書く入力欄を出す（確定したら _on_text_done）
+            (self._event_view or self.view).begin_text_edit(i, data, self._new_text_style())
+            return
         elif kind == "stamp":
             st = self.stamp_provider()
             if not st:
@@ -1115,6 +1116,8 @@ class DocumentTab(QWidget):
         key = self.doc.add_annot(spec)
         self._after_annot(key)
         ev = self._event_view or self.view
+        if kind in PLACE_ONCE_KINDS:       # 続けて書くことは少ないので、書いたら掌ツールに戻して選んだ状態にする
+            self.annotPlaced.emit()
         ev.select_annot_key(key, i, scroll=False) if ev._tool == "hand" else None
         if kind in ("measure", "measure_area"):
             from .annots import measure_text
@@ -1123,6 +1126,72 @@ class DocumentTab(QWidget):
             total = total_text(mode, [list(v.points) for _k, v in self.doc.measure_specs(kind)], spec.scale)
             self.message.emit(f"{'面積' if mode == 'area' else '距離'} {measure_text(spec)}"
                               + (f"　{total}" if total else "") + "　（点をドラッグで変更 / Ctrl+ドラッグで複製）", 8000)
+
+    TEXT_STYLE_KEYS = ("font", "fontsize", "color", "fill", "align", "valign", "halo", "text_bg", "width", "opacity")
+
+    def _new_text_style(self) -> dict:
+        st = {"font": "", "fontsize": 12.0, "color": (0.0, 0.0, 0.0), "fill": None, "align": 0, "valign": 0,
+              "halo": None, "text_bg": None, "width": 0.0, "opacity": 1.0}
+        st.update(self.text_style() or {})
+        return st
+
+    def _fit_text_rect(self, spec, disp_rect) -> tuple:
+        """文字が全部入るように、枠（表示座標）の高さを広げる。"""
+        from .annot_text import needed_height
+        x0, y0, x1, y1 = disp_rect
+        need = needed_height(spec, x1 - x0)
+        return (x0, y0, x1, y0 + need) if y1 - y0 < need - 0.5 else (x0, y0, x1, y1)
+
+    def _on_text_done(self, i: int, rect, text: str, key, style: dict):
+        """その場で書いた文字を注釈にする（key があればその注釈の書き直し）。"""
+        from dataclasses import replace as _replace
+        style = {k: v for k, v in style.items() if k in self.TEXT_STYLE_KEYS}
+        for k in ("color", "fill", "halo", "text_bg"):
+            if style.get(k) is not None:
+                style[k] = tuple(float(c) for c in style[k])
+        ev = self._event_view or self.view
+        if key is None:
+            if not text.strip():
+                return
+            ref = self.doc.pages[i]
+            spec = AnnotSpec("freetext", src=ref.src, index=ref.index, text=text, author=self.annot_author,
+                             **{k: v for k, v in style.items() if v is not None or k in ("fill", "halo", "text_bg")})
+            spec = _replace(spec, rect=self._to_unrot_rect(i, *self._fit_text_rect(spec, rect)))
+            key = self.doc.add_annot(spec)
+            self._after_annot(key)
+            self.annotPlaced.emit()            # 書いたら掌ツールに戻して、書いたものを選んだ状態に
+            ev.select_annot_key(key, i, scroll=False)
+            return
+        if not text.strip():                   # 文字を全部消したら、注釈も消す
+            return self.delete_annot(key)
+        cur = self.doc.text_spec(key)
+        if cur is None:
+            return
+        new_spec = _replace(cur, text=text, **style)
+        info = self._annot_info(key)
+        disp = tuple(info["rect"]) if info else tuple(rect)
+        changes = dict(style, text=text, rect=self._to_unrot_rect(i, *self._fit_text_rect(new_spec, disp)))
+        new = self.doc.edit_text(key, desc="テキストボックスを書き直し", **changes)
+        if new:
+            self._after_annot(new)
+            ev.select_annot_key(new, i, scroll=False)
+
+    def edit_text_style(self, key, **changes):
+        """選んでいるテキストボックスの見た目を変える（ツールウィンドウから）。変えた後のキーを返す。"""
+        from dataclasses import replace as _replace
+        info = self._annot_info(key)
+        cur = self.doc.text_spec(key)
+        if cur is None or not info:
+            return None
+        if "fontsize" in changes or "font" in changes:      # 大きくした文字が入るように枠を広げる
+            fit = self._fit_text_rect(_replace(cur, **changes), tuple(info["rect"]))
+            if fit != tuple(info["rect"]):
+                changes["rect"] = self._to_unrot_rect(info["page"], *fit)
+        new = self.doc.edit_text(key, **changes)
+        if new:
+            self._after_annot(new)
+            (self._event_view or self.active_view).select_annot_key(new, info["page"], scroll=False)
+        return new
 
     def _on_annot_move(self, key, i: int, p0, p1):
         a0 = self.doc.to_unrotated(i, *p0)
@@ -1267,6 +1336,12 @@ class DocumentTab(QWidget):
     def edit_annot(self, key):
         info = self._annot_info(key)
         if not info or not info["editable"]:
+            return
+        spec = self.doc.text_spec(key)
+        if spec is not None:               # このアプリのテキストボックスは、その場で書き直す
+            from dataclasses import asdict
+            style = {k: v for k, v in asdict(spec).items() if k in self.TEXT_STYLE_KEYS}
+            (self._event_view or self.view).begin_text_edit(info["page"], tuple(info["rect"]), style, key, spec.text)
             return
         spec = self.doc.annot_spec(key)
         width = spec.width if spec else (info.get("width") or None)

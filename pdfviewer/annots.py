@@ -133,6 +133,12 @@ class AnnotSpec:
     angle: float = 0.0                  # 四角・円・スタンプ・ペン: 中心まわりの回転（度。時計回りが正）。rect・points は回す前の形
     dash: int = 0                       # 線の種類（DASH_STYLES の番号。0 = 実線）
     head: float = 1.0                   # 矢印の先の大きさ（標準 = 1.0 の何倍か）
+    # テキストボックスの見た目（annot_text.py が描く）
+    font: str = ""                      # フォント名（"" = 既定の Noto Sans JP）
+    align: int = 0                      # 横の位置 0 左 / 1 中央 / 2 右
+    valign: int = 0                     # 縦の位置 0 上 / 1 中央 / 2 下
+    halo: tuple | None = None           # 縁取りの色（文字1つ1つのまわり）
+    text_bg: tuple | None = None        # 文字の行だけの背景色（マーカーのように）
 
     def corners(self) -> list:
         """回転後の枠の四隅 [左上, 右上, 左下, 右下]（回転前のページ座標）。"""
@@ -245,13 +251,12 @@ def create(page: fitz.Page, spec: AnnotSpec) -> int:
     elif k == "note":
         a = page.add_text_annot(fitz.Point(r.x0, r.y0), spec.text or "", icon="Note")
         a.set_colors(stroke=spec.color)
-    elif k == "freetext":
+    elif k == "freetext":     # 見た目は最後に annot_text で描き直す（ここでは文字と色の情報を入れておく）
         a = page.add_freetext_annot(
             r, spec.text or "", fontsize=spec.fontsize,
             fontname="japan" if _needs_cjk(spec.text) else "helv",
             text_color=spec.color, fill_color=spec.fill,
-            border_color=spec.color if spec.width > 0 and spec.fill is not None else None,
-            border_width=spec.width if spec.fill is not None else 0,
+            align=spec.align if spec.align in (0, 1, 2) else 0,
             rotate=page.rotation)     # 回転したページでも文字が正立するように
     elif k in ("rect", "circle") and spec.angle % 360:     # 回した四角・円は多角形の注釈で作る
         pts = _rotated_corners(spec.rect, spec.angle, 0 if k == "rect" else 72)
@@ -311,6 +316,9 @@ def create(page: fitz.Page, spec: AnnotSpec) -> int:
     xref = a.xref
     if k in ("line", "arrow") and abs(spec.head - 1.0) > 1e-6 and (le0 or le1):
         _custom_line_ends(page, a, spec, le0, le1)
+    if k == "freetext":
+        from .annot_text import apply_appearance
+        apply_appearance(page, a, spec)
     if k == "stamp" and spec.image:
         a.set_rect(r)     # update() で既定スタンプの縦横比に変わるので、指定の大きさに戻してから画像を貼る
         _set_stamp_image(a, spec.image)
@@ -482,6 +490,35 @@ def apply_props(annot, props: dict) -> None:
         annot.set_flags(flags)
     if changed and kind != "stamp":       # スタンプは見た目（画像）を作り直さない
         annot.update()
+        if kind == "freetext":
+            redraw_text(annot)
+
+
+def text_spec(doc, annot) -> "AnnotSpec | None":
+    """このアプリで書いたテキストボックス（ファイルにあるもの）の設定から AnnotSpec を作る。ほかは None。"""
+    from .annot_text import read_style
+    st = read_style(doc, annot.xref)
+    if st is None:
+        return None
+
+    def col(v):
+        return tuple(float(c) for c in v) if v else None
+    info = annot.info or {}
+    return AnnotSpec("freetext", 0, 0, rect=tuple(annot.rect), text=info.get("content", ""),
+                     color=col(st.get("color")) or (0.0, 0.0, 0.0), fill=col(st.get("fill")),
+                     width=float(st.get("width") or 0), fontsize=float(st.get("size") or 12),
+                     opacity=float(annot.opacity if annot.opacity is not None and annot.opacity >= 0 else 1),
+                     author=info.get("title", ""), font=str(st.get("font") or ""),
+                     align=int(st.get("align") or 0), valign=int(st.get("valign") or 0),
+                     halo=col(st.get("halo")), text_bg=col(st.get("bg")))
+
+
+def redraw_text(annot) -> None:
+    page = annot.parent
+    spec = text_spec(page.parent, annot)
+    if spec is not None:
+        from .annot_text import apply_appearance
+        apply_appearance(page, annot, spec)
 
 
 def describe(annot) -> tuple[str, str]:

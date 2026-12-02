@@ -97,6 +97,8 @@ w.tool_actions["rect"].trigger()
 drag((100, 100), (260, 170))
 a = specs("rect")[-1][1]
 check("Shiftなし: 四角は縦横が違う", abs((a.rect[2] - a.rect[0]) - (a.rect[3] - a.rect[1])) > 20)
+check("書いたら掌ツールに戻る", v._tool == "hand" and w.tool_actions["hand"].isChecked())
+w.tool_actions["rect"].trigger()
 drag((100, 200), (260, 250), SHIFT)
 a = specs("rect")[-1][1]
 check("Shift: 四角が正方形", abs((a.rect[2] - a.rect[0]) - (a.rect[3] - a.rect[1])) < 1 and a.rect[2] - a.rect[0] > 100)
@@ -110,6 +112,7 @@ w.tool_actions["line"].trigger()
 drag((100, 400), (300, 440), SHIFT)       # 約 11.3° → 15°
 p0, p1 = specs("line")[-1][1].points
 check("Shift: 線が15°", abs(ang(p0, p1) - 15) < 0.5)
+w.tool_actions["line"].trigger()
 drag((100, 480), (300, 440), SHIFT)       # 約 -11.3° → -15°
 p0, p1 = specs("line")[-1][1].points
 check("Shift: 線が-15°", abs(ang(p0, p1) + 15) < 0.5)
@@ -117,6 +120,7 @@ w.tool_actions["arrow"].trigger()
 drag((100, 520), (300, 640), SHIFT)       # 約 31° → 30°
 p0, p1 = specs("arrow")[-1][1].points
 check("Shift: 矢印が30°", abs(ang(p0, p1) - 30) < 0.5)
+w.tool_actions["arrow"].trigger()
 drag((100, 520), (300, 640))
 p0, p1 = specs("arrow")[-1][1].points
 check("Shiftなし: 自由な角度", abs(ang(p0, p1) - 30) > 0.5)
@@ -202,7 +206,15 @@ for k in range(1, 8):
     ev("move", (100 + k * 10, 100 + k * 5))
 check("軌跡が描かれる", v._laser_strokes and len(v._laser_strokes[0]) >= 5 and v._laser_timer.isActive())
 ev("release", (170, 135))
+n_pts = len(v._laser_strokes[0])
 v.grab()
+time.sleep(0.05)
+app.processEvents()
+check("消える前は線全体が残っている（古い側から消えない）",
+      v._laser_strokes and len(v._laser_strokes[0]) == n_pts and v._laser_alpha(0, time.monotonic()) == 1.0)
+time.sleep(0.25)
+a_mid = v._laser_alpha(0, time.monotonic()) if v._laser_strokes else 0
+check("最後に線全体が同時に薄くなる", 0 < a_mid < 1 and len(v._laser_strokes[0]) == n_pts)
 t0 = time.monotonic()
 while time.monotonic() - t0 < 1.2 and v._laser_strokes:
     app.processEvents()
@@ -283,6 +295,7 @@ QApplication.sendEvent(v, __import__("PySide6.QtGui", fromlist=["QKeyEvent"]).QK
 check("Esc でやめる", v._line_pending is None and len(specs("arrow")) == na)
 click((100, 760))
 click((300, 780))
+w.tool_actions["arrow"].trigger()
 check("矢印も同じ", len(specs("arrow")) == na + 1)
 drag((100, 800), (300, 800))
 check("ドラッグでも描ける", len(specs("arrow")) == na + 2)

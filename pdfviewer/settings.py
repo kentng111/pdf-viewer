@@ -41,6 +41,13 @@ DEFAULTS: dict = {
     "annot_opacity": 1.0,         # 新しく描く図形の不透明度（1.0 = 不透明。蛍光ペンの色は 0.4）
     "annot_dash": 0,              # 線の種類（annots.DASH_STYLES の番号）
     "annot_head": 1.0,            # 矢印の先の大きさ（標準 = 1.0 の何倍か）
+    "text_font": "Noto Sans JP",  # テキストボックスのフォント
+    "text_size": 12.0,            # テキストボックスの文字サイズ（pt）
+    "text_align": 0,              # 横の位置 0 左 / 1 中央 / 2 右
+    "text_valign": 0,             # 縦の位置 0 上 / 1 中央 / 2 下
+    "text_fill": None,            # ボックスの背景色（None = なし）
+    "text_halo": None,            # 縁取りの色
+    "text_bg": None,              # 文字の行だけの背景色
     "annot_author": "",           # 注釈の作成者名（空なら Windows のユーザー名）
     "update_repo": "",            # 更新を取ってくる GitHub のリポジトリ（ユーザー名/リポジトリ名）
     "update_auto": True,          # 起動時に新しい版がないか調べる（リポジトリを入れたときだけ）

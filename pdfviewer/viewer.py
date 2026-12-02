@@ -108,6 +108,7 @@ class PageView(QAbstractScrollArea):
     measureScaleNeeded = Signal()                               # 縮尺が未設定のまま計測を始めようとした
     measureCalibrated = Signal(float)                           # 縮尺を決める2点を測り終えた（ページ上の長さ pt）
     linkEditRequested = Signal(int, object)                     # リンクツールで既存のリンクをクリック
+    textEditFinished = Signal(int, object, str, object, object)  # その場で書いた文字 (ページ, 枠・表示座標, 文字, キー, 見た目)
 
     context_menu_hook = None   # 右クリックメニューに項目を足す関数 (menu, view)。主ウィンドウが設定する
 
@@ -154,6 +155,8 @@ class PageView(QAbstractScrollArea):
         self._laser_hover: QPointF | None = None
         self._laser_timer = QTimer(self, interval=16)
         self._laser_timer.timeout.connect(self._laser_tick)
+        self._text_edit = None                   # その場で書く入力欄（InlineTextEditor）
+        self._text_ctx: tuple | None = None      # (ページ, 枠・表示座標, 注釈のキー or None)
         self._nav_on = True                      # ナビゲーター（拡大時の全体表示）
         self._nav_drag = False
         self._nav_cache: dict = {}
@@ -352,6 +355,8 @@ class PageView(QAbstractScrollArea):
 
     def set_tool(self, tool: str) -> None:
         """hand: ドラッグでスクロール / text: 文字を選択 / area: 範囲を画像でコピー"""
+        if self._text_edit is not None and tool != self._tool:
+            self._text_edit.finish(True)         # 書いている途中なら確定してから
         self._tool = tool if tool in ALL_TOOLS else "hand"
         self._hand = self._tool == "hand"
         self._line_pending = None
@@ -750,6 +755,7 @@ class PageView(QAbstractScrollArea):
         self._layout_pages()
         if state:
             self._restore_anchor(state, anchor)
+        self._place_text_editor()
         self.zoomChanged.emit(self.zoom_percent())
         self.viewport().update()
 
@@ -1036,6 +1042,10 @@ class PageView(QAbstractScrollArea):
         return None
 
     def mousePressEvent(self, e):
+        if self._text_edit is not None:          # 書いている途中に枠の外をクリック → 確定（そのクリックでは何もしない）
+            self._text_edit.finish(True)
+            e.accept()
+            return
         if e.button() == Qt.MouseButton.LeftButton:
             g = self._nav_geom()
             if g is not None and g[1].adjusted(-6, -6, 6, 6).contains(e.position()):
@@ -1348,6 +1358,63 @@ class PageView(QAbstractScrollArea):
                 self.annotEditRequested.emit(a["key"])
                 return
         super().mouseDoubleClickEvent(e)
+
+    # ---- その場で書くテキストボックス
+    def begin_text_edit(self, i: int, rect, style: dict, key=None, text: str = "") -> None:
+        """ページ i の枠 rect（表示座標）の上に入力欄を出す。style は fontsize, font, color, fill, align などの辞書。"""
+        from .text_editor import InlineTextEditor
+        if self._text_edit is not None:
+            self._text_edit.finish(True)
+        ed = InlineTextEditor(self.viewport(), style, text, opaque=key is not None)
+        self._text_edit, self._text_ctx = ed, (i, tuple(rect), key)
+        ed.finished.connect(lambda ok, ed=ed: self._end_text_edit(ed, ok))
+        self.verticalScrollBar().valueChanged.connect(self._place_text_editor)
+        self.horizontalScrollBar().valueChanged.connect(self._place_text_editor)
+        ed.apply_style(self._scale)
+        self._place_text_editor()
+        ed.show()
+        ed.setFocus(Qt.FocusReason.OtherFocusReason)
+        c = ed.textCursor()
+        c.movePosition(c.MoveOperation.End)
+        ed.setTextCursor(c)
+
+    def text_editor(self):
+        return self._text_edit
+
+    def set_text_style(self, **changes) -> None:
+        """書いている途中の入力欄の見た目を変える（フォント・サイズ・色・位置など）。"""
+        ed = self._text_edit
+        if ed is not None:
+            ed.style.update(changes)
+            ed.apply_style(self._scale)
+            self._place_text_editor()
+
+    def _place_text_editor(self, *_):
+        ed = self._text_edit
+        if ed is None or self._text_ctx is None:
+            return
+        i, rect, _key = self._text_ctx
+        if i >= len(self._rects) or self._rects[i] is None:
+            return
+        q = self._page_rect_to_doc(i, fitz.Rect(rect)).translated(self._ox(), self._oy())
+        ed.place(q, self._scale)
+
+    def _end_text_edit(self, ed, ok: bool) -> None:
+        if ed is not self._text_edit:
+            return
+        i, rect, key = self._text_ctx
+        text, style = ed.toPlainText(), dict(ed.style)
+        self._text_edit = self._text_ctx = None
+        for sb in (self.verticalScrollBar(), self.horizontalScrollBar()):
+            try:
+                sb.valueChanged.disconnect(self._place_text_editor)
+            except (RuntimeError, TypeError):
+                pass
+        ed.hide()
+        ed.deleteLater()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        if ok:
+            self.textEditFinished.emit(i, rect, text, key, style)
 
     # ---- 注釈
     def _doc_to_page(self, i: int, dp: QPointF) -> tuple[float, float]:
@@ -1793,32 +1860,42 @@ class PageView(QAbstractScrollArea):
         if not self._laser_timer.isActive():
             self._laser_timer.start()
 
+    def _laser_alpha(self, k: int, now: float) -> float:
+        """k 本目の線の濃さ（1 = そのまま、0 = 消えた）。描き終えてから laser_life 秒で、線全体が同時に消える。
+        最後の少しの間（fade 秒）で薄くなる。描いている途中の線は 1。"""
+        st = self._laser_strokes[k]
+        if not st or (self._laser_down and k == len(self._laser_strokes) - 1):
+            return 1.0
+        life = max(0.2, self.laser_life)
+        fade = min(0.3, life * 0.4)
+        age = now - st[-1][2]                  # 最後の点（＝描き終えたとき）からの時間
+        if age >= life:
+            return 0.0
+        return 1.0 if age <= life - fade else (life - age) / fade
+
     def _laser_tick(self) -> None:
-        now, life = time.monotonic(), max(0.2, self.laser_life)
-        for st in self._laser_strokes:
-            while len(st) >= 2 and now - st[1][2] >= life:     # 古い点から消す（先頭の1点は、切れ目を滑らかにするため残す）
-                st.pop(0)
-        self._laser_strokes = [st for st in self._laser_strokes if st and now - st[-1][2] < life]
+        now = time.monotonic()
+        self._laser_strokes = [st for k, st in enumerate(self._laser_strokes) if self._laser_alpha(k, now) > 0]
         if not self._laser_strokes and not self._laser_down:
             self._laser_timer.stop()
         self.viewport().update()
 
     def _paint_laser(self, p: QPainter, ox: int, oy: int) -> None:
         """光る線: 軌跡を1本の線として、太さの違う半透明の層を重ねる（折れ点で濃くならない）。
-        古い側から少しずつ短くなって消える。"""
+        1本の線は、描き終えて少しすると全体が同時に消える。"""
         if self._tool != LASER_TOOL:
             return
-        now, life = time.monotonic(), max(0.2, self.laser_life)
+        now = time.monotonic()
         col = self.laser_color
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setBrush(Qt.BrushStyle.NoBrush)
         core = QColor(255, 255, 255, 235)
-        for st in self._laser_strokes:
+        for k, st in enumerate(self._laser_strokes):
+            alpha = self._laser_alpha(k, now)
+            if alpha <= 0:
+                continue
+            p.setOpacity(alpha)
             pts = [QPointF(x + ox, y + oy) for x, y, _t in st]
-            if len(st) >= 2 and now - st[0][2] > life:            # 消える境目まで線を縮める
-                ta, tb = now - st[0][2], now - st[1][2]
-                f = (ta - life) / (ta - tb) if ta > tb else 1.0
-                pts[0] = pts[0] + (pts[1] - pts[0]) * min(1.0, max(0.0, f))
             if len(pts) == 1:
                 pts.append(pts[0] + QPointF(0.01, 0))
             path = QPainterPath(pts[0])
@@ -1834,6 +1911,7 @@ class PageView(QAbstractScrollArea):
                 pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
                 p.setPen(pen)
                 p.drawPath(path)
+        p.setOpacity(1.0)
         h = self._laser_hover
         if h is not None:                              # 光の点（押しているあいだは大きく）
             r = 17.0 if self._laser_down else 11.0
