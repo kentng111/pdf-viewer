@@ -1184,6 +1184,8 @@ class PageView(QAbstractScrollArea):
             return
         if self._resize_drag is not None:
             a, which, _p = self._resize_drag
+            if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:     # Shift: 縦横比を保つ
+                pos = self._keep_ratio(self._corner_points(a), which, QPointF(pos)).toPoint()
             self._resize_drag = (a, which, pos)
             self._dragging = True
             self.viewport().update()
@@ -1502,6 +1504,30 @@ class PageView(QAbstractScrollArea):
             step = SNAP_DEG
             raw = round((base + raw) / step) * step - base
         return ((raw + 180.0) % 360.0) - 180.0
+
+    @staticmethod
+    def _keep_ratio(corners, which: int, pos: QPointF) -> QPointF:
+        """角 which をつかんで pos まで動かすとき、元の縦横比を保つ位置に直す（回した枠にも効く）。
+        動かさない角からの対角線の上に、pos を投影した点を返す。"""
+        if len(corners) != 4:
+            return pos
+        c = corners
+        ux, uy = c[1].x() - c[0].x(), c[1].y() - c[0].y()
+        vx, vy = c[2].x() - c[0].x(), c[2].y() - c[0].y()
+        lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+        if lu == 0 or lv == 0:
+            return pos
+        ux, uy, vx, vy = ux / lu, uy / lu, vx / lv, vy / lv
+        f, g = c[3 - which], c[which]
+        w0 = (g.x() - f.x()) * ux + (g.y() - f.y()) * uy        # 元の幅・高さ（向きつき）
+        h0 = (g.x() - f.x()) * vx + (g.y() - f.y()) * vy
+        n = w0 * w0 + h0 * h0
+        if n == 0:
+            return pos
+        du = (pos.x() - f.x()) * ux + (pos.y() - f.y()) * uy
+        dv = (pos.x() - f.x()) * vx + (pos.y() - f.y()) * vy
+        k = max((du * w0 + dv * h0) / n, 8.0 / math.sqrt(n))     # 対角線への投影（裏返らないよう下限）
+        return QPointF(f.x() + (ux * w0 + vx * h0) * k, f.y() + (uy * w0 + vy * h0) * k)
 
     @staticmethod
     def _rot_resize_box(corners, which: int, pos: QPointF):

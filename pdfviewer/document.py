@@ -1732,6 +1732,7 @@ class PdfDocument:
                 page = out[k]
                 page.set_rotation((page.rotation + ref.rot) % 360)
         self._drop_deleted_annots(refs, out)
+        A.fix_stamp_appearances(out)      # 以前の版で押したスタンプも、ほかのビューアで見えるように
         self._write_links(refs, out)
         if self.sources:
             meta = self.metadata()

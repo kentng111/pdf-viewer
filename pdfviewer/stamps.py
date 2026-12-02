@@ -4,7 +4,9 @@
   text        文字（改行で複数行）
   date        日付の位置: "none" / "below" / "above"
   date_format 日付の書式（strftime）
-  shape       枠: "rounded"（角丸）/ "rect"（四角）/ "ellipse"（丸）/ "none"
+  shape       枠: "rounded"（角丸）/ "rect"（四角）/ "ellipse"（楕円）/ "circle"（正円）/ "none"
+  size        文字の大きさ（標準 = 100 の %）
+  date_size   日付の大きさ（標準 = 100 の %）
   border      枠の太さ（0〜40）
   double      二重枠
   color       色 "#rrggbb"
@@ -14,6 +16,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
@@ -22,9 +25,12 @@ RED = QColor(200, 30, 30)
 BLUE = QColor(30, 70, 180)
 DATE_FORMATS = [("%Y.%m.%d", "2026.11.14"), ("%Y/%m/%d", "2026/11/14"), ("%Y年%m月%d日", "2026年11月14日"),
                 ("%m/%d", "11/14"), ("%Y-%m-%d", "2026-11-14")]
-SHAPES = [("rounded", "角丸の四角"), ("rect", "四角"), ("ellipse", "丸（楕円）"), ("none", "枠なし")]
+SHAPES = [("rounded", "角丸の四角"), ("rect", "四角"), ("ellipse", "丸（楕円）"), ("circle", "正円"), ("none", "枠なし")]
+ROUND_SHAPES = ("ellipse", "circle")
+SIZE_RANGE = (30, 300)        # 文字・日付の大きさ（%）の範囲
 DEFAULT = {"text": "承認", "date": "below", "date_format": "%Y.%m.%d", "shape": "rounded",
-           "border": 14, "double": False, "color": "#c81e1e", "bold": True, "fill": False}
+           "border": 14, "double": False, "color": "#c81e1e", "bold": True, "fill": False,
+           "size": 100, "date_size": 100}
 PRESETS = [  # (id, メニューの表示, 設定)
     ("approved", "承認", {"text": "承認"}),
     ("checked", "確認済", {"text": "確認済", "color": "#1e46b4"}),
@@ -63,7 +69,12 @@ def render(opts: dict) -> QImage:
         rows = [(ln, True) for ln in lines] + [(date, False)]
     else:
         rows = [(ln, True) for ln in lines] or [(" ", True)]
-    main_px, date_px = 120, 62
+    def pct(v) -> float:
+        try:
+            return max(SIZE_RANGE[0], min(SIZE_RANGE[1], float(v))) / 100.0
+        except (TypeError, ValueError):
+            return 1.0
+    main_px, date_px = max(8, round(120 * pct(o["size"]))), max(6, round(62 * pct(o["date_size"])))
     f_main = QFont("Yu Gothic UI")
     f_main.setBold(bool(o["bold"]))
     f_main.setPixelSize(main_px)
@@ -80,6 +91,9 @@ def render(opts: dict) -> QImage:
         w, h = int(w * 1.25), int(h * 1.25)
         if len(rows) == 1:
             w = h = max(w, h)
+    elif o["shape"] == "circle":      # 正円: 文字の四角が円の中に収まる直径
+        tw, th = width_txt + 16, sum(heights) * 0.92
+        w = h = int(max(math.hypot(tw, th) + border * (4.4 if o["double"] else 2) + 16, 200))
     img = QImage(w, h, QImage.Format.Format_ARGB32)
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
@@ -91,7 +105,7 @@ def render(opts: dict) -> QImage:
         p.setPen(QPen(color, wid) if wid > 0 else Qt.PenStyle.NoPen)
         if o["shape"] == "rect":
             p.drawRect(r)
-        elif o["shape"] == "ellipse":
+        elif o["shape"] in ROUND_SHAPES:
             p.drawEllipse(r)
         else:
             p.drawRoundedRect(r, min(40, r.height() / 4), min(40, r.height() / 4))
@@ -114,7 +128,13 @@ def render(opts: dict) -> QImage:
         k = len(lines) if o["date"] == "below" else 1
         sep = (h - total) / 2 + sum(heights[:k])
         p.setPen(QPen(color, max(3.0, border / 2.5)))
-        inset = w * (0.18 if o["shape"] == "ellipse" else 0.1)
+        if o["shape"] in ROUND_SHAPES:      # 丸い枠: 線の端が枠の少し内側に来るように（弦の長さから）
+            ry, rx = frame.height() / 2, frame.width() / 2
+            t = min(1.0, abs(sep - frame.center().y()) / max(1.0, ry))
+            half = rx * math.sqrt(max(0.0, 1 - t * t)) - border * (2.6 if o["double"] else 1.4)
+            inset = max(w * 0.1, w / 2 - max(0.0, half))
+        else:
+            inset = w * 0.1
         p.drawLine(int(inset), int(sep), int(w - inset), int(sep))
     p.end()
     return img

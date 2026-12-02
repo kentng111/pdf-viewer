@@ -417,6 +417,53 @@ def _set_stamp_image(annot, png: bytes) -> None:
     pix = fitz.Pixmap(png)
     img = m.fz_new_image_from_pixmap(pix.this, m.FzImage())
     m.pdf_set_annot_stamp_image(annot.this, img)
+    fix_stamp_appearance(annot.parent.parent, annot.xref)
+
+
+def fix_stamp_appearance(doc, xref: int) -> bool:
+    """スタンプの見た目（AP）を、ほかのビューアでも表示される形に書き直す。
+
+    MuPDF の pdf_set_annot_stamp_image は見た目を「画像だけ持った辞書」（描く命令のない /AP /N）で残す。
+    MuPDF 自身は描けるが、ほかのビューア（Acrobat・ブラウザなど）では何も出ない。
+    画像を枠いっぱいに描く命令を持ったフォーム XObject に置き換える。直したら True。"""
+    try:
+        if doc.xref_get_key(xref, "Subtype")[1] != "/Stamp":
+            return False
+        t, _v = doc.xref_get_key(xref, "AP/N")
+        if t != "dict":
+            return False
+        it, iv = doc.xref_get_key(xref, "AP/N/Resources/XObject/I")
+        if it != "xref":
+            return False
+        rt, rv = doc.xref_get_key(xref, "Rect")
+        x0, y0, x1, y1 = (float(v) for v in rv.strip("[] ").split())
+    except Exception:
+        return False
+    w, h = abs(x1 - x0), abs(y1 - y0)
+    if w <= 0 or h <= 0:
+        return False
+    res = f"/XObject<</I {iv}>>"
+    ops = f"q {w:.4f} 0 0 {h:.4f} 0 0 cm /I Do Q"
+    ct, cv = doc.xref_get_key(xref, "CA")          # 透明度
+    if ct == "real" or ct == "int":
+        res += f"/ExtGState<</H<</CA {cv}/ca {cv}>>>>"
+        ops = "/H gs " + ops
+    n = doc.get_new_xref()
+    doc.update_object(n, f"<</Type/XObject/Subtype/Form/BBox[0 0 {w:.4f} {h:.4f}]"
+                         f"/Matrix[1 0 0 1 0 0]/Resources<<{res}>>>>")
+    doc.update_stream(n, ops.encode(), new=True)
+    doc.xref_set_key(xref, "AP", f"<</N {n} 0 R>>")
+    return True
+
+
+def fix_stamp_appearances(doc) -> int:
+    """文書の中のスタンプの見た目をすべて直す（保存前に呼ぶ）。直した数を返す。"""
+    count = 0
+    for page in doc:
+        for a in page.annots(types=[fitz.PDF_ANNOT_STAMP]):
+            if fix_stamp_appearance(doc, a.xref):
+                count += 1
+    return count
 
 
 # ---------------------------------------------------------------- 既存の注釈（ファイルにあったもの）

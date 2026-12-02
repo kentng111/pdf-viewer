@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog,
                                QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
-                               QPushButton, QSlider, QVBoxLayout, QWidget)
+                               QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 from . import stamps
 
@@ -60,6 +60,13 @@ class StampDialog(QDialog):
         self.border = QSlider(Qt.Orientation.Horizontal)
         self.border.setRange(0, 40)
         self.border_label = QLabel()
+        self.size = QSpinBox()
+        self.date_size = QSpinBox()
+        for sb in (self.size, self.date_size):
+            sb.setRange(*stamps.SIZE_RANGE)
+            sb.setSingleStep(10)
+            sb.setSuffix(" %")
+            sb.setToolTip("標準の大きさを 100% として、文字を大きく・小さくします（枠は文字に合わせて変わります）")
         self.double = QCheckBox("二重の枠")
         self.bold = QCheckBox("太字")
         self.fill = QCheckBox("白い背景")
@@ -73,6 +80,12 @@ class StampDialog(QDialog):
         row.addWidget(self.date)
         row.addWidget(self.date_format, 1)
         form.addRow("日付", row)
+        row = QHBoxLayout()
+        row.addWidget(self.size)
+        row.addWidget(QLabel("日付"))
+        row.addWidget(self.date_size)
+        row.addStretch(1)
+        form.addRow("文字の大きさ", row)
         form.addRow("枠の形", self.shape)
         row = QHBoxLayout()
         row.addWidget(self.border, 1)
@@ -112,6 +125,8 @@ class StampDialog(QDialog):
         for w in (self.date, self.date_format, self.shape):
             w.currentIndexChanged.connect(self._changed)
         self.border.valueChanged.connect(self._changed)
+        self.size.valueChanged.connect(self._changed)
+        self.date_size.valueChanged.connect(self._changed)
         for w in (self.double, self.bold, self.fill):
             w.toggled.connect(self._changed)
         self._refresh_list()
@@ -180,6 +195,8 @@ class StampDialog(QDialog):
         self.date_format.setCurrentIndex(max(0, self.date_format.findData(o["date_format"])))
         self.shape.setCurrentIndex(max(0, self.shape.findData(o["shape"])))
         self.border.setValue(int(o["border"]))
+        self.size.setValue(int(o.get("size") or 100))
+        self.date_size.setValue(int(o.get("date_size") or 100))
         self.double.setChecked(bool(o["double"]))
         self.bold.setChecked(bool(o["bold"]))
         self.fill.setChecked(bool(o["fill"]))
@@ -192,7 +209,8 @@ class StampDialog(QDialog):
                 "text": self.text.toPlainText(), "date": self.date.currentData(),
                 "date_format": self.date_format.currentData(), "shape": self.shape.currentData(),
                 "border": self.border.value(), "double": self.double.isChecked(),
-                "bold": self.bold.isChecked(), "fill": self.fill.isChecked(), "color": self._color}
+                "bold": self.bold.isChecked(), "fill": self.fill.isChecked(), "color": self._color,
+                "size": self.size.value(), "date_size": self.date_size.value()}
 
     def _changed(self, *_a):
         if self._loading:
@@ -201,6 +219,7 @@ class StampDialog(QDialog):
         self.stamps_list[self.selected] = s
         self.border_label.setText(f"{s['border']}")
         self.date_format.setEnabled(s["date"] != "none")
+        self.date_size.setEnabled(s["date"] != "none")
         self.b_color.setText(f"  {self._color}")
         pm = QPixmap(16, 16)
         pm.fill(QColor(self._color))

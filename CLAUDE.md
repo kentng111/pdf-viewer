@@ -21,6 +21,11 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   注釈を書いたら `DocumentTab.annotPlaced` で掌ツールへ（`PLACE_ONCE_KINDS`）。レーザーは `PageView._laser_alpha` で線ごとに消える。
   テスト test_annot_text・gui35。**実機での入力（日本語入力・フォーカス）は未確認**
 
+- v0.21.0: **スタンプの見た目の修正**。`pdf_set_annot_stamp_image` は AP/N を描く命令のない辞書で残し、MuPDF 以外では消える
+  → `annots.fix_stamp_appearance` で画像を描くフォーム XObject に置き換え（作成時と `build()` で全ページ）。
+  角のつまみは Shift で縦横比を保つ（`PageView._keep_ratio`、mouseMove で位置を直す）。スタンプに正円・文字/日付の大きさ（`size` / `date_size` %）。
+  テスト test_stamp_appearance（QtPdf = PDFium で描いて確認）・gui36
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布
