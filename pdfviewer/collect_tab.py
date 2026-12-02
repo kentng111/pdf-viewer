@@ -347,6 +347,7 @@ class CollectTab(QWidget):
         scroll.setWidget(self.holder)
         self.empty = QLabel("「PDF を追加...」でページを集めたい PDF を選んでください（複数選べます）")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setWordWrap(True)     # 長い1行でウィンドウの最小幅が広がらないように
         self.empty.setObjectName("start_hint")
         lay = QVBoxLayout(self)
         lay.addLayout(top)

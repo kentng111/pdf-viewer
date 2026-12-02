@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QListWidgetItem
                                QMenu, QPushButton, QVBoxLayout, QWidget)
 
 from . import APP_NAME
+from .elided import ElidedLabel
 from .theme import app_icon, icon
 
 
@@ -36,13 +37,12 @@ class StartPage(QWidget):
         self.open_btn = QPushButton(icon("DocumentOpen"), "  ファイルを開く  (Ctrl+O)")
         self.open_btn.setObjectName("start_open")
         self.open_btn.clicked.connect(self.openRequested)
-        hint = QLabel("PDF をこのウィンドウにドラッグ＆ドロップしても開けます")
+        hint = ElidedLabel("PDF をこのウィンドウにドラッグ＆ドロップしても開けます")
         hint.setObjectName("start_hint")
         btns = QHBoxLayout()
         btns.addWidget(self.open_btn)
         btns.addSpacing(12)
-        btns.addWidget(hint)
-        btns.addStretch(1)
+        btns.addWidget(hint, 1)
         self.new_btn = QPushButton(icon("DocumentNew"), "  PDF を新規作成")
         self.new_btn.setObjectName("start_open")
         self.new_btn.clicked.connect(self.newRequested)
@@ -54,10 +54,9 @@ class StartPage(QWidget):
         btns2.addSpacing(12)
         btns2.addWidget(self.collect_btn)
         btns2.addSpacing(12)
-        hint2 = QLabel("白紙の PDF を作る / 複数の PDF のページをドラッグで行き来させて集める")
+        hint2 = ElidedLabel("白紙の PDF を作る / 複数の PDF のページをドラッグで行き来させて集める")
         hint2.setObjectName("start_hint")
-        btns2.addWidget(hint2)
-        btns2.addStretch(1)
+        btns2.addWidget(hint2, 1)
 
         self.recent_label = QLabel("最近使ったファイル")
         f = self.recent_label.font()

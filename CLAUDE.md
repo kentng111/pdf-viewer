@@ -10,6 +10,8 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   ドラッグ元は `PageList.drag_source`、Ctrl = コピー）。元の場所の表示は `PdfDocument.origins` / `page_origin`。`all_tabs()` は `DocumentTab` だけ返す（ホーム・ページ集めは含まない。ページ集めは `collect_tabs()`）。
   テスト gui32。**実機のマウスドラッグ・「+」の見た目は未確認**
 
+- v0.19.1: ウィンドウの最小幅を約 520 px に（画面分割で狭くできなかった）。長い説明文は `elided.ElidedLabel`（最小幅 0）か `setWordWrap(True)` にする。**1行の長い QLabel を置くとウィンドウ全体の最小幅が広がる**（隠れた QStackedWidget のページも数に入る）。テスト gui34 が 600 px 未満を確認
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布
@@ -22,7 +24,7 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
 
 ## 守ること（ユーザーの指示）
 
-- 作業は `C:\Users\kentn\myApp\pdf-viewer` の中だけで行う。**SumatraPDF の設定ファイルには触らない**
+- 作業は `C:\Users\kentn\myApp\k_pdf-viewer` の中だけで行う。**SumatraPDF の設定ファイルには触らない**
   （スタートメニュー・レジストリへの書き込みは、ユーザーがアプリの設定画面のボタンを押したときだけ行う作り）
 - ユーザーとのやり取りは日本語。段階ごとに作って動作確認してから次へ。コードはモジュールに分ける
 - 何かが失敗したら、直す前にエラー内容と原因を報告する

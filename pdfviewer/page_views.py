@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
                                QSlider, QTableView, QVBoxLayout, QWidget)
 
 from .document import PdfDocument
+from .elided import ElidedLabel
 from .thumbnails import GRID_MAX, GRID_MIN, ThumbnailModel, ThumbnailView
 
 MM = 25.4 / 72
@@ -45,13 +46,14 @@ class PageGridView(QWidget):
         self.slider.setRange(GRID_MIN, GRID_MAX)
         self.slider.setSingleStep(10)
         self.slider.setPageStep(40)
-        self.slider.setFixedWidth(200)
+        self.slider.setMinimumWidth(60)
+        self.slider.setMaximumWidth(200)
         self.slider.setValue(width)
         self.slider.setToolTip("ページの表示サイズ（Ctrl+ホイールでも変えられます）")
         self.slider.valueChanged.connect(self.set_thumb_width)
         self.size_label = QLabel()
         self.size_label.setMinimumWidth(52)
-        hint = QLabel("ドラッグで並べ替え ・ 別のタブ / ウィンドウへドラッグでコピー（Shift で移動）"
+        hint = ElidedLabel("ドラッグで並べ替え ・ 別のタブ / ウィンドウへドラッグでコピー（Shift で移動）"
                       " ・ ページの真ん中に落とすと差し替え ・ ダブルクリックでそのページを開く")
         hint.setStyleSheet("color: palette(placeholder-text);")
         bar = QHBoxLayout()
