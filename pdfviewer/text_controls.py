@@ -20,6 +20,14 @@ COLOR_ITEMS = {"fill": ("ボックスの背景", "テキストボックス全体
                "text_bg": ("文字の背景", "文字が書いてある行だけに付ける背景色（マーカーのような見た目）")}
 
 
+def select_nearest(box: QComboBox, value: float) -> None:
+    """数の一覧（太さ・大きさなど）で、value にいちばん近い項目を選ぶ（並び順によらない）。
+    数の一覧は大きい順に並べる: Qt のプルダウンは上へ回す・↑キーで一覧の1つ上へ動くので、
+    上 = 大きく、下 = 小さく なる。"""
+    if box.count():
+        box.setCurrentIndex(min(range(box.count()), key=lambda i: abs(float(box.itemData(i)) - float(value))))
+
+
 def none_icon(size: int = 18) -> QIcon:
     """「なし」の見本（白地に赤い斜線）。"""
     pm = QPixmap(size, size)
@@ -98,7 +106,7 @@ class TextStyleControls(QObject):
         self.size_box = QComboBox(parent)
         self.size_box.setEditable(True)
         self.size_box.setToolTip("文字の大きさ（pt）。一覧にない大きさは数字を入れて Enter")
-        for sz in SIZES:
+        for sz in reversed(SIZES):      # 大きい順（上へ回す・↑ で大きく）
             self.size_box.addItem(f"{sz}", float(sz))
         self.size_box.setMinimumContentsLength(3)
         self.size_box.activated.connect(lambda _i: self._size_entered())
@@ -174,6 +182,7 @@ class TextStyleControls(QObject):
                 k = self.font_box.findData(name)
             self.font_box.setCurrentIndex(max(0, k))
             self._size = float(st.get("fontsize") or 12)
+            select_nearest(self.size_box, self._size)     # 回したときに近い大きさから動くように
             self.size_box.setEditText(f"{self._size:g}")
             b = self.align_group.button(int(st.get("valign") or 0) * 3 + int(st.get("align") or 0))
             if b is not None:

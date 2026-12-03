@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QHBoxLayout
 from . import APP_NAME, icons, menu_order, recovery, stamps, theme
 from .annot_panel import dash_combo, line_end_combo, swatch
 from .annot_tools import AnnotToolWindow
-from .text_controls import TextStyleControls
+from .text_controls import TextStyleControls, select_nearest
 from .annots import KIND_LABELS
 from .palette import CommandPalette
 from .shortcut_dialog import FIXED_KEYS, ShortcutDialog, display_label
@@ -742,7 +742,7 @@ class MainWindow(QMainWindow):
         self.color_btn.setMenu(cm)
         self.width_box = QComboBox(self)
         self.width_box.setToolTip("線の太さ（四角・円・線・矢印・ペン・距離・面積）")
-        for wd in (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0):
+        for wd in (8.0, 5.0, 3.0, 2.0, 1.5, 1.0, 0.5):   # 大きい順（上へ回す・↑ で大きく）
             self.width_box.addItem(f"{wd:g} pt", wd)
         self.width_box.activated.connect(lambda _i: self._set_width())
         w.add_row("色", self.color_btn, "太さ", self.width_box)
@@ -761,13 +761,13 @@ class MainWindow(QMainWindow):
         self.dash_box.activated.connect(lambda _i: self._set_dash())
         self.head_box = QComboBox(self)
         self.head_box.setToolTip("矢印・線の端の形の大きさ（100% が標準）")
-        for hs in HEAD_SIZES:
+        for hs in reversed(HEAD_SIZES):
             self.head_box.addItem(f"{hs * 100:.0f}%", hs)
         self.head_box.activated.connect(lambda _i: self._set_head())
         w.add_row("線の種類", self.dash_box, "矢印", self.head_box)
         self.opacity_box = QComboBox(self)
         self.opacity_box.setToolTip("透明度（大きいほど透ける。蛍光ペンのようにしたいときは 60% など）")
-        for t in TRANSPARENCIES:
+        for t in reversed(TRANSPARENCIES):
             self.opacity_box.addItem(f"{t}%" + ("（不透明）" if t == 0 else ""), t)
         self.opacity_box.activated.connect(lambda _i: self._set_opacity())
         w.add_row("透明度", self.opacity_box)
@@ -794,7 +794,7 @@ class MainWindow(QMainWindow):
         self.laser_color_btn.setMenu(lm)
         self.laser_time_box = QComboBox(self)
         self.laser_time_box.setToolTip("軌跡が消えるまでの時間")
-        for sec in LASER_SECONDS:
+        for sec in reversed(LASER_SECONDS):
             self.laser_time_box.addItem(f"{sec:g} 秒", sec)
         self.laser_time_box.activated.connect(lambda _i: self._set_pref("laser_seconds", self.laser_time_box.currentData()))
         w.add_row(w.make_button(self.tool_actions["laser"]), "色", self.laser_color_btn, "消える", self.laser_time_box)
@@ -1043,8 +1043,7 @@ class MainWindow(QMainWindow):
             self.color_btn.setIcon(swatch(self._annot_color(self._current_annot_kind()), 18))
             if getattr(self, "text_ctl", None) is not None:
                 self.text_ctl.set_values(self._text_style())
-            k = self.width_box.findData(float(s.get("annot_width")))
-            self.width_box.setCurrentIndex(max(0, k))
+            select_nearest(self.width_box, float(s.get("annot_width")))
             st = s.get("stamp") or "approved"
             if st in self.stamp_actions:
                 self.stamp_actions[st].setChecked(True)
@@ -1054,9 +1053,9 @@ class MainWindow(QMainWindow):
             self.le_end_box.setCurrentIndex(max(0, self.le_end_box.findData(le[1])))
             self.dash_box.setCurrentIndex(max(0, self.dash_box.findData(int(s.get("annot_dash") or 0))))
             hs = float(s.get("annot_head") or 1.0)
-            self.head_box.setCurrentIndex(min(range(len(HEAD_SIZES)), key=lambda k: abs(HEAD_SIZES[k] - hs)))
+            select_nearest(self.head_box, hs)
             tr = round((1 - float(s.get("annot_opacity") or 1.0)) * 100)
-            self.opacity_box.setCurrentIndex(min(range(len(TRANSPARENCIES)), key=lambda k: abs(TRANSPARENCIES[k] - tr)))
+            select_nearest(self.opacity_box, tr)
         self.a_navigator.setChecked(bool(s.get("navigator")))
         for tab in self.all_tabs():
             tab.set_sidebar(bool(s.get("show_sidebar")))
@@ -1903,14 +1902,12 @@ class MainWindow(QMainWindow):
             if sel.get("color"):
                 self.color_btn.setIcon(swatch(tuple(sel["color"]), 18))
             if sel.get("kind") in self.WIDTH_KINDS and sel.get("width"):
-                k = min(range(self.width_box.count()),
-                        key=lambda i: abs(float(self.width_box.itemData(i)) - sel["width"]))
-                self.width_box.setCurrentIndex(k)
+                select_nearest(self.width_box, sel["width"])
             if sel.get("dash") is not None:
                 self.dash_box.setCurrentIndex(max(0, self.dash_box.findData(int(sel["dash"]))))
             if sel.get("head") is not None:
                 hs = float(sel["head"])
-                self.head_box.setCurrentIndex(min(range(len(HEAD_SIZES)), key=lambda k: abs(HEAD_SIZES[k] - hs)))
+                select_nearest(self.head_box, hs)
             if sel.get("kind") == "freetext" and getattr(self, "text_ctl", None) is not None:
                 spec = _owner.doc.text_spec(sel["key"])
                 if spec is not None:
@@ -1918,7 +1915,7 @@ class MainWindow(QMainWindow):
                     self.text_ctl.set_values(asdict(spec))
                     self.color_btn.setIcon(swatch(tuple(spec.color), 18))     # 文字の色
             tr = round((1 - float(sel.get("opacity") or 1.0)) * 100)
-            self.opacity_box.setCurrentIndex(min(range(len(TRANSPARENCIES)), key=lambda k: abs(TRANSPARENCIES[k] - tr)))
+            select_nearest(self.opacity_box, tr)
         except Exception:
             pass
 

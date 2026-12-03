@@ -179,5 +179,41 @@ acc = theme.ACCENT
 tinted = abs(a[1] - b[1]) + abs(a[0] - b[0]) + abs(a[2] - b[2]) > 20
 check(f"押されているボタンは背景の色が違う (on={a} off={b} accent={acc.name()})", tinted)
 
+# ---------------------------------------------------------------- 太さ・大きさの一覧: 上へ回す・↑ で大きく
+from PySide6.QtCore import QPoint, QPointF, Qt as _Qt
+from PySide6.QtGui import QKeyEvent, QWheelEvent
+from PySide6.QtCore import QEvent
+
+boxes = {"太さ": win.width_box, "矢印": win.head_box, "透明度": win.opacity_box,
+         "レーザーの時間": win.laser_time_box, "文字サイズ": win.text_ctl.size_box}
+
+
+def value(box):
+    return float(box.itemData(box.currentIndex()))
+
+
+for name, box in boxes.items():
+    data = [float(box.itemData(i)) for i in range(box.count())]
+    check(f"{name}: 一覧は大きい順", data == sorted(data, reverse=True))
+    box.setCurrentIndex(box.count() // 2)
+    before = value(box)
+    for dy in (120, -120, -120):
+        ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, dy),
+                         _Qt.MouseButton.NoButton, _Qt.KeyboardModifier.NoModifier,
+                         _Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(box, ev)
+        if dy > 0:
+            up = value(box)
+    down = value(box)
+    check(f"{name}: 上へ回すと大きく・下へ回すと小さく ({before} → {up} → {down})", up > before > down)
+    box.setCurrentIndex(box.count() // 2)
+    before = value(box)
+    QApplication.sendEvent(box, QKeyEvent(QEvent.Type.KeyPress, _Qt.Key.Key_Up, _Qt.KeyboardModifier.NoModifier))
+    check(f"{name}: ↑キーで大きく", value(box) > before)
+
+win.text_ctl.set_values({"fontsize": 13})
+check("一覧にない文字サイズ（13）でも、近い項目から動く",
+      win.text_ctl.size_box.currentText() == "13" and value(win.text_ctl.size_box) in (12.0, 14.0))
+
 print(f"{sum(res)}/{len(res)}", flush=True)
 os._exit(0 if all(res) else 1)

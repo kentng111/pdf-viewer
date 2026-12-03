@@ -31,7 +31,8 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   `pdf-viewer-<user>-<pid>` に送る。なければ共通名の primary が生きていれば NEW_WINDOW = このプロセスが `--new-window` 扱い、いなければ PRIMARY）。
   どのプロセスも PID つきの名前で待ち受け（`InstanceServer(primary=)`）、空の接続は確認だけで無視。目印は `MainWindow.showEvent` で付ける。
   押された表示は `theme.checked_css`（`QToolButton:checked`。角丸のスタイルシートで標準の見た目が消えるため）。
-  幅に合わせる・ページ全体・実寸は checkable で `_sync_zoom_checks`。テスト gui37。**実機の仮想デスクトップ切り替えは未確認**
+  幅に合わせる・ページ全体・実寸は checkable で `_sync_zoom_checks`。テスト gui37。
+  v0.22.1: 数のプルダウン（太さ・サイズ等）は**大きい順に並べる**（Qt はホイール上・↑で1つ上の項目へ動くため）。選ぶときは `text_controls.select_nearest`（番号で選ばない）。**実機の仮想デスクトップ切り替えは未確認**
 
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 

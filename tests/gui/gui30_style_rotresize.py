@@ -162,7 +162,7 @@ check("蛍光ペンの色を選ぶと透明度も設定される", abs(float(w.s
 w.dash_box.setCurrentIndex(1)
 w._set_dash()
 check("線の種類の設定", w.settings.get("annot_dash") == 1)
-w.head_box.setCurrentIndex(4)
+w.head_box.setCurrentIndex(w.head_box.findData(2.0))
 w._set_head()
 check("矢印の大きさの設定", abs(float(w.settings.get("annot_head")) - 2.0) < 1e-9)
 tab = w.current_tab()

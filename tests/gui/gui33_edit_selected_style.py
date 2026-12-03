@@ -63,7 +63,7 @@ check("線の種類を変更", tab.doc.annots[k].dash == w.dash_box.currentData(
 w._set_annot_color((0.1, 0.3, 0.9))
 check("色を変更", tuple(tab.doc.annots[k].color) == (0.1, 0.3, 0.9))
 
-w.opacity_box.setCurrentIndex(2)
+w.opacity_box.setCurrentIndex(w.opacity_box.findData(40))
 w._set_opacity()
 check("透明度を変更", tab.doc.annots[k].opacity < 1)
 
