@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from pdfviewer import APP_NAME, theme
 from pdfviewer.main_window import MainWindow
 from pdfviewer.settings import Settings
-from pdfviewer.single_instance import InstanceServer, send_to_running
+from pdfviewer.single_instance import NEW_WINDOW, SENT, InstanceServer, route_files
 
 
 def app_dir() -> str:
@@ -66,19 +66,23 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     files = [os.path.abspath(a) for a in sys.argv[1:] if not a.startswith("-")]
-    # すでに起動していれば、そちらにファイルを渡して終了（--new-window で別プロセス）
-    if "--new-window" not in sys.argv and send_to_running(files):
-        return 0
+    # すでに起動していれば、今のデスクトップにあるウィンドウにファイルを渡して終了。
+    # 別の仮想デスクトップにしかなければ、このプロセスが新しいウィンドウになる（--new-window と同じ扱い）
+    new_window = "--new-window" in sys.argv
+    if not new_window:
+        route = route_files(files)
+        if route == SENT:
+            return 0
+        new_window = route == NEW_WINDOW
     theme.setup_style(app)
     # Qt 標準のボタン（保存・破棄・キャンセル・閉じる など）を日本語に
     translator = QTranslator(app)
     if translator.load("qtbase_ja", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(translator)
     win = MainWindow(Settings())
-    win.primary = "--new-window" not in sys.argv
-    if "--new-window" not in sys.argv:
-        server = InstanceServer(app)
-        server.filesReceived.connect(win.receive_files)
+    win.primary = not new_window
+    server = InstanceServer(app, primary=win.primary)   # どのウィンドウもファイルを受け取れる
+    server.filesReceived.connect(win.receive_files)
     opts = option_values(sys.argv[1:])
     if "pos" in opts:            # タブをウィンドウの外へドラッグして開いたとき: 離した場所に出す
         try:

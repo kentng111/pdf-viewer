@@ -26,6 +26,13 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   角のつまみは Shift で縦横比を保つ（`PageView._keep_ratio`、mouseMove で位置を直す）。スタンプに正円・文字/日付の大きさ（`size` / `date_size` %）。
   テスト test_stamp_appearance（QtPdf = PDFium で描いて確認）・gui36
 
+- v0.22.0: **仮想デスクトップごとの振り分け・ツールバーの押された表示**。起動時に `single_instance.route_files` が行き先を決める
+  （`vdesktop.app_window_pids` = 目印 `PDF1.MainWindow` の付いた窓のうち今のデスクトップにあるものの PID、手前から →
+  `pdf-viewer-<user>-<pid>` に送る。なければ共通名の primary が生きていれば NEW_WINDOW = このプロセスが `--new-window` 扱い、いなければ PRIMARY）。
+  どのプロセスも PID つきの名前で待ち受け（`InstanceServer(primary=)`）、空の接続は確認だけで無視。目印は `MainWindow.showEvent` で付ける。
+  押された表示は `theme.checked_css`（`QToolButton:checked`。角丸のスタイルシートで標準の見た目が消えるため）。
+  幅に合わせる・ページ全体・実寸は checkable で `_sync_zoom_checks`。テスト gui37。**実機の仮想デスクトップ切り替えは未確認**
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布

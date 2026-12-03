@@ -252,6 +252,9 @@ class MainWindow(QMainWindow):
         self.a_fit_width = self._act("幅に合わせる", Vw("fit_width"), "Ctrl+2", "ZoomFitBest")
         self.a_fit_page = self._act("ページ全体", Vw("fit_page"), "Ctrl+0")
         self.a_actual = self._act("実寸 (100%)", Vw("set_zoom_percent", 100), "Ctrl+1")
+        for a in (self.a_fit_width, self.a_fit_page, self.a_actual):   # 今の倍率のものを押された表示に
+            a.setCheckable(True)
+            a.triggered.connect(lambda _=False: QTimer.singleShot(0, self._sync_zoom_checks))
         self.a_sidebar = self._act("サムネイル欄", self._toggle_sidebar, "F12")
         self.a_sidebar.setCheckable(True)
         self.a_next_tab = self._act("次のタブ", lambda: self._cycle_tab(1), ["Ctrl+Tab", "Ctrl+PgDown"])
@@ -463,6 +466,12 @@ class MainWindow(QMainWindow):
     def _tool_icon(self, kind: str):
         """自作アイコン（icons.py）。線の色はテーマの文字色に合わせる。"""
         return icons.make(kind, theme.icon_foreground())
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # 仮想デスクトップごとの振り分け用に、このアプリのウィンドウだと分かる目印を付ける
+        from . import vdesktop
+        vdesktop.mark_window(int(self.winId()))
 
     def changeEvent(self, e):
         super().changeEvent(e)
@@ -1628,6 +1637,7 @@ class MainWindow(QMainWindow):
             self.page_edit.setText("")
             self.status_page.setText("")
             self.status_zoom.setText("")
+            self._sync_zoom_checks()
             self.zoom_box.setEditText("")
 
     def _update_nav(self):
@@ -1660,6 +1670,18 @@ class MainWindow(QMainWindow):
         else:
             self.zoom_box.setEditText(f"{percent:.0f}%")
         self.zoom_box.blockSignals(False)
+        self._sync_zoom_checks(mode, percent)
+
+    def _sync_zoom_checks(self, mode=None, percent=None):
+        """「幅に合わせる」「ページ全体」「実寸」のボタンを、今の表示の倍率に合わせて押された表示にする。"""
+        tab = self.current_tab()
+        if mode is None:
+            mode = tab.active_view.fit_mode() if tab else None
+            percent = tab.active_view.zoom_percent() if tab else None
+        self.a_fit_width.setChecked(tab is not None and mode == PageView.FIT_WIDTH)
+        self.a_fit_page.setChecked(tab is not None and mode == PageView.FIT_PAGE)
+        self.a_actual.setChecked(tab is not None and mode == PageView.CUSTOM
+                                 and percent is not None and round(percent) == 100)
 
     def _apply_zoom_text(self, text: str):
         tab = self.current_tab()

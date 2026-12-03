@@ -43,11 +43,23 @@ QWidget#start_page QPushButton#start_open { padding: 8px 22px; font-size: 11pt; 
 
 def full_stylesheet() -> str:
     pt = FONT_SIZES.get(_ui_font, FONT_SIZES["small"])
-    css = STYLESHEET + f"QMenuBar, QToolBar QToolButton {{ font-size: {pt}pt; }}\n"
+    css = STYLESHEET + f"QMenuBar, QToolBar QToolButton {{ font-size: {pt}pt; }}\n" + checked_css()
     if not is_dark():     # ライトのときは、メニュー・ツールバー・下のバーを白に
         css += ("QMenuBar, QToolBar, QStatusBar { background: #ffffff; }\n"
                 "QStatusBar::item { border: none; }\n")
     return css
+
+
+def checked_css() -> str:
+    """ツールバーで今使っている設定のボタン（チェック状態）を、押されているように見せる。
+    スタイルシートで角を丸めると標準の「押された」見た目が出なくなるため、テーマ色で描く。
+    枠の 1px のぶん内側の余白を減らして、ボタンの大きさを変えない。"""
+    r, g, b = ACCENT.red(), ACCENT.green(), ACCENT.blue()
+    fill = 0.30 if is_dark() else 0.22
+    return (f"QToolBar QToolButton:checked {{ background: rgba({r},{g},{b},{fill}); "
+            f"border: 1px solid rgba({r},{g},{b},0.85); border-radius: 4px; }}\n"
+            "QToolBar#main_toolbar QToolButton:checked { padding: 2px 4px; }\n"
+            f"QToolBar QToolButton:checked:hover {{ background: rgba({r},{g},{b},{fill + 0.12:.2f}); }}\n")
 
 
 def set_ui_font(key: str) -> None:
