@@ -37,7 +37,7 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
 - v0.23.0: 印刷画面の「詳細設定...」= **ドライバー自身の設定画面**（`printer_driver.edit` = DocumentProperties）。
   Qt に DEVMODE を渡す公開 API がないため、`printer_driver.with_settings` で QPrinter を作る一瞬だけ
   ユーザーの既定（PRINTER_INFO_9）を差し替えてすぐ戻す（Qt は setPrinterName 時に読み込んで写しを持つ）。
-  プリンターごとに `print_devmodes`（base64）。テスト gui38（`os._exit` だと終了時に落ちるので `sys.exit`）。**実機の Brother の画面・印刷結果は未確認**
+  プリンターごとに `print_devmodes`（base64）。テスト gui38（`os._exit` だと終了時に落ちるので `sys.exit`）。実機の Brother MFC-J7210CDW で画面・印刷結果とも確認済み（2026-12-04）
 
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
