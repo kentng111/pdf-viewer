@@ -45,6 +45,7 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   サイドバーの「タグ」= `tag_panel.TagPanel`（`thumb_model` を `TagFilterModel` で絞る。選ぶと `thumbs.select_rows`）。
   サイドバーのタブは**名前で**記録（設定 `sidebar_page`、`MainWindow._restore_sidebar_page`。旧 `sidebar_tab` の番号も読む）。
   テスト test_page_tags・gui39（終わりは `sys.exit`）。**実機の右クリック・見た目は未確認**
+  v0.24.1: タブを閉じるときは `close_document` で表示・一覧・検索を文書から切り離してから閉じる（待っていた描画が閉じた文書を読んで IndexError になっていた）
 
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 

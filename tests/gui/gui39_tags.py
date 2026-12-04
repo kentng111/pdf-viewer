@@ -166,4 +166,14 @@ check("ページのメニューに「タグ」", any(a is w.a_tags for m in w.me
 check("アイコンがある", not w.a_tags.icon().isNull())
 check("ほかのダイアログは出していない", all(isinstance(x, str) for x in DIALOGS))
 
+# ---- タブを閉じても、閉じた文書を描きに行かない（v0.24.1 の修正）
+ERRORS = []
+sys.excepthook = lambda t, e, tb: ERRORS.append(e)
+n_tabs = w.tabs.count()
+w.close_tab(tab2)
+for _ in range(30):
+    app.processEvents()
+check("タブを閉じた", w.tabs.count() == n_tabs - 1)
+check("閉じたあとにエラーが出ない", not ERRORS)
+
 sys.exit(0 if all(res) else 1)   # os._exit だと終了時に落ちる（gui38 と同じ）

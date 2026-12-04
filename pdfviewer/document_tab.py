@@ -503,6 +503,26 @@ class DocumentTab(QWidget):
         return self.splitter.sizes()[0] if self.sidebar.isVisible() else 0
 
     def close_document(self):
+        """タブを閉じる: 文書を閉じる前に、表示・一覧・検索をすべて文書から切り離す。
+
+        先に文書を閉じる（ページの並びが空になる）と、タブが消えるまでの間に待っていた描画
+        （PageView._render_next など）が閉じた文書のページを読みに行き、IndexError になっていた。
+        """
+        self._reload_timer.stop()
+        files = self._watcher.files()
+        if files:
+            self._watcher.removePaths(files)
+        self.engine.stop()
+        for v in dict.fromkeys(self.views + list(self.foreign_views)):
+            v._render_timer.stop()
+            v.set_document(None)
+        self.thumb_model.set_document(None)
+        self.grid.set_document(None)
+        self.details.set_document(None)
+        self.tag_panel.set_document(None)
+        self.outline.set_document(None)
+        self.form_panel.set_document(None)
+        self.annot_panel.set_document(None)
         self.doc.close()
 
     # ================================================================ 同期
