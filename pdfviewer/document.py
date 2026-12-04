@@ -1628,6 +1628,7 @@ class PdfDocument:
                 if len(v) == 2:
                     points = tuple(tuple(fitz.Point(q) * m) for q in v)
                 le = (spec.le_start, spec.le_end) if spec is not None else tuple(a.line_ends or (0, 0))
+            box, pad = self._annot_box(page, a, kind, spec, m)
             out.append({
                 "key": key, "page": i, "kind": kind, "label": label,
                 "rect": fitz.Rect(a.rect) * m, "content": info.get("content", ""),
@@ -1643,8 +1644,46 @@ class PdfDocument:
                 "head": spec.head if spec is not None and kind in ("line", "arrow") else None,
                 "width": float((a.border or {}).get("width") or 0),
                 "opacity": float(a.opacity if a.opacity is not None and a.opacity >= 0 else 1),
+                # 選択枠（Illustrator のように線の中心＝図形そのものの範囲）と、
+                # 大きさを変えるときに枠 → 注釈の位置へ直す差（左・上・右・下。どちらも表示と同じ座標系）
+                "box": box, "pad": pad,
             })
         return out
+
+    @staticmethod
+    def _annot_box(page, a, kind: str, spec, m) -> tuple:
+        """注釈の選択枠（線の太さを含まない図形の範囲）と、spec.rect（なければ注釈の Rect）との差。"""
+        rect = fitz.Rect(a.rect) * m
+        base = fitz.Rect(spec.rect) * m if spec is not None else rect
+        if spec is not None and spec.angle % 360 and kind in A.ANGLE_KINDS:     # 回したもの: 回す前の枠の四隅の外枠
+            pts = [fitz.Point(q) * m for q in spec.corners()]
+            box = fitz.Rect(min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts), max(p.y for p in pts))
+            return box, (0.0, 0.0, 0.0, 0.0)
+        t = a.type[0]
+        if kind == "ink" or t == fitz.PDF_ANNOT_INK:          # ペン: 点の範囲
+            if spec is not None:
+                box = fitz.Rect(spec.rect) * m
+            else:
+                pts = [fitz.Point(q) * m for st in (a.vertices or []) for q in (st if st and isinstance(st[0], (tuple, list)) else [st])]
+                box = (fitz.Rect(min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts), max(p.y for p in pts))
+                       if pts else rect)
+        elif t in (fitz.PDF_ANNOT_SQUARE, fitz.PDF_ANNOT_CIRCLE):    # 四角・円: Rect から線の太さの半分（/RD）内側
+            rd = None
+            try:
+                v = page.parent.xref_get_key(a.xref, "RD")
+                if v[0] == "array":
+                    rd = [float(x) for x in v[1].strip("[]").split()]
+            except Exception:
+                rd = None
+            if not rd or len(rd) != 4:
+                w = float((a.border or {}).get("width") or 0) / 2
+                rd = [w, w, w, w]
+            r0 = fitz.Rect(a.rect)        # RD は回転前の PDF の向き（左・上・右・下）
+            box = fitz.Rect(r0.x0 + rd[0], r0.y0 + rd[1], r0.x1 - rd[2], r0.y1 - rd[3])
+            box = (box if box.is_valid and not box.is_empty else r0) * m
+        else:
+            box = rect
+        return box, (base.x0 - box.x0, base.y0 - box.y0, base.x1 - box.x1, base.y1 - box.y1)
 
     def all_annots(self) -> list[dict]:
         out, seen = [], set()

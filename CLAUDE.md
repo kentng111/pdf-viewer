@@ -53,6 +53,8 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   メニューは `color_tags.exec_menu` を通す（**PySide6 は `QMenu.exec` をテストで差し替えられない**ので、これを差し替える）。
   テスト test_page_tags・gui39_color_tags。**実機のマウスを乗せたときの見た目・クリックは未確認**
 
+- v0.25.1: **選択枠 = 線の中心**（Illustrator と同じ）。`page_annots` の `box`（図形の範囲）と `pad`（box → 注釈の位置の差。四角・円は /RD、ペンは点の範囲）。viewer の枠・つまみ・回すつまみは `_box_rect`、大きさを変えたら新しい枠 + pad を送る。テスト test_annot_box・gui40
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布

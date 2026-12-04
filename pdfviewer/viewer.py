@@ -1305,8 +1305,9 @@ class PageView(QAbstractScrollArea):
                     ox, oy = self._ox(), self._oy()
                     p0 = self._doc_to_page(a["page"], q.topLeft() - QPointF(ox, oy))
                     p1 = self._doc_to_page(a["page"], q.bottomRight() - QPointF(ox, oy))
-                    self.annotResizeRequested.emit(a["key"], a["page"], (min(p0[0], p1[0]), min(p0[1], p1[1]),
-                                                                         max(p0[0], p1[0]), max(p0[1], p1[1])))
+                    pl, pt, pr, pb = a.get("pad") or (0.0, 0.0, 0.0, 0.0)     # 選択枠 → 注釈の位置（線の太さの分）
+                    self.annotResizeRequested.emit(a["key"], a["page"], (min(p0[0], p1[0]) + pl, min(p0[1], p1[1]) + pt,
+                                                                         max(p0[0], p1[0]) + pr, max(p0[1], p1[1]) + pb))
             self.viewport().update()
             return
         if self._annot_drag is not None:
@@ -1470,8 +1471,12 @@ class PageView(QAbstractScrollArea):
                 or (a["kind"] == "ink" and not str(a["key"]).startswith("n"))
                 or not (0 <= a["page"] < len(self._rects)) or self._rects[a["page"]] is None):
             return []
-        q = self._page_rect_to_doc(a["page"], a["rect"]).translated(self._ox(), self._oy())
+        q = self._box_rect(a).translated(self._ox(), self._oy())
         return [q.topLeft(), q.topRight(), q.bottomLeft(), q.bottomRight()]
+
+    def _box_rect(self, a) -> QRectF:
+        """選択枠（線の中心＝図形そのものの範囲。Illustrator と同じ）のドキュメント座標。"""
+        return self._page_rect_to_doc(a["page"], a.get("box") or a["rect"])
 
     ROT_HANDLE_DIST = 22        # 回すつまみを選択枠の上にどれだけ離して出すか（px）
 
@@ -1480,7 +1485,7 @@ class PageView(QAbstractScrollArea):
         if (not a or not a.get("rotatable") or not (0 <= a["page"] < len(self._rects))
                 or self._rects[a["page"]] is None):
             return None
-        q = self._page_rect_to_doc(a["page"], a["rect"]).translated(self._ox(), self._oy()).adjusted(-3, -3, 3, 3)
+        q = self._box_rect(a).translated(self._ox(), self._oy())
         c = q.center()
         if a.get("corners"):          # 回した注釈の中心は、回す前の枠の中心（ペンの線の外枠の中心とはずれることがある）
             pts = self._display_pts(a, a["corners"])
@@ -2067,7 +2072,7 @@ class PageView(QAbstractScrollArea):
                     p.drawRect(self._page_rect_to_doc(i, ln["from"]).translated(ox, oy))
         a = self._sel_annot
         if a is not None and 0 <= a["page"] < len(self._rects) and self._rects[a["page"]] is not None:
-            q = self._page_rect_to_doc(a["page"], a["rect"]).translated(ox, oy).adjusted(-3, -3, 3, 3)
+            q = self._box_rect(a).translated(ox, oy)
             q.translate(QPointF(self._annot_offset))
             p.setBrush(Qt.BrushStyle.NoBrush)
             ends = self._endpoint_points(a)
@@ -2084,7 +2089,7 @@ class PageView(QAbstractScrollArea):
                 for q in ends:
                     p.drawRect(QRectF(q + off - QPointF(4, 4), q + off + QPointF(4, 4)))
             else:
-                p.setPen(QPen(QColor(31, 120, 230), 1.5, Qt.PenStyle.DashLine))
+                p.setPen(QPen(QColor(31, 120, 230), 1.0))      # 選択枠: 図形の線の中心に細い実線（Illustrator と同じ）
                 corners = self._corner_points(a)
                 if a.get("corners") and len(corners) == 4:       # 回した注釈: 回した向きの枠
                     off0 = QPointF(self._annot_offset)
@@ -2093,6 +2098,7 @@ class PageView(QAbstractScrollArea):
                     p.drawRect(q)
                 if corners:     # 四隅のつまみ（ドラッグで大きさを変える）
                     if self._resize_drag is not None:
+                        p.setPen(QPen(QColor(31, 120, 230), 1.0, Qt.PenStyle.DashLine))
                         which, cur = self._resize_drag[1], self._resize_drag[2]
                         if a.get("corners"):
                             box = self._rot_resize_box(corners, which, QPointF(cur))
@@ -2108,7 +2114,7 @@ class PageView(QAbstractScrollArea):
         rg = self._rotate_geom(a)
         if rg is not None:          # 回すつまみ（選択枠の上の丸。ドラッグで回す / Shift で 15° ずつ）
             c, h = rg
-            q0 = self._page_rect_to_doc(a["page"], a["rect"]).translated(ox, oy).adjusted(-3, -3, 3, 3)
+            q0 = self._box_rect(a).translated(ox, oy)
             rd = self._rot_drag
             if rd is not None:
                 p.save()
