@@ -81,7 +81,8 @@ DEFAULTS: dict = {
     "laser_seconds": 1.5,         # レーザーポインター（ツール）の軌跡が消えるまでの秒数
     "session": {},                # {"files": [...], "current": パス}
     "auto_reload": True,
-    "sidebar_tab": 0,             # 0=ページ 1=しおり
+    "sidebar_tab": 0,             # 0=ページ 1=しおり（v0.23 まで。いまは sidebar_page を使う）
+    "sidebar_page": "",           # 最後に開いていたサイドバーのタブの名前（ページ・タグ・しおり…）
     "geometry": "",
     "window_state": "",
 }

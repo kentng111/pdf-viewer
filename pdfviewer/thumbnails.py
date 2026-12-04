@@ -225,8 +225,9 @@ class ThumbnailDelegate(QStyledItemDelegate):
             p.setPen(QPen(QColor(160, 160, 160), 1))
             p.drawRect(img)
         p.setPen(pal.color(QPalette.ColorRole.Text))
+        text = option.fontMetrics.elidedText(index.data() or "", Qt.TextElideMode.ElideRight, r.width() - 4)
         p.drawText(QRect(r.x(), img.bottom() + 1 + SHADOW, r.width(), self._label_h(option)),
-                   Qt.AlignmentFlag.AlignCenter, index.data())
+                   Qt.AlignmentFlag.AlignCenter, text)
         p.restore()
 
 

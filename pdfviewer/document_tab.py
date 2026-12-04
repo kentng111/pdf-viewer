@@ -25,6 +25,7 @@ from .forms import FormPanel
 from .outline import OutlinePanel
 from .page_views import PageDetailsView, PageGridView
 from .search import SearchBar, SearchEngine, SearchResultsPanel
+from .tag_panel import TagDialog, TagPanel
 from .thumbnails import ThumbnailModel, ThumbnailView
 from .viewer import PageView
 
@@ -89,6 +90,15 @@ class DocumentTab(QWidget):
         self.sidebar = QTabWidget(self)
         self.sidebar.setDocumentMode(True)
         self.sidebar.addTab(self.thumbs, "ページ")
+        # タグ（「ページ」と同じサムネイルを、タグで絞って表示）
+        self.tag_panel = TagPanel(self.thumb_model, self)
+        self.sidebar.addTab(self.tag_panel, "タグ")
+        self.tag_panel.pagesSelected.connect(lambda rows, cur: self.thumbs.select_rows(rows, cur))
+        self.tag_panel.editRequested.connect(lambda rows: self.edit_tags(rows))
+        self.tag_panel.removeRequested.connect(self.remove_tag_from)
+        self.tag_panel.renameRequested.connect(self.rename_tag)
+        self.tag_panel.deleteRequested.connect(self.delete_tag)
+        self.tag_panel.openRequested.connect(self.open_page)
         self.sidebar.addTab(self.outline, "しおり")
 
         # 検索（ビューの上の検索バー ＋ サイドバーの結果一覧）
@@ -186,6 +196,7 @@ class DocumentTab(QWidget):
         self.details.set_document(doc)
         self.view.set_document(doc)
         self.outline.set_document(doc)
+        self.tag_panel.set_document(doc)
         self.form_panel.set_document(doc)
         self._update_form_tab()
         self.annot_panel.set_document(doc)
@@ -530,6 +541,7 @@ class DocumentTab(QWidget):
         finally:
             self._syncing = False
         self.outline.rebuild()
+        self.tag_panel.refresh()
         self.form_panel.refresh_values()
         self.annot_panel.refresh()
         self._each_view(lambda v: v.refresh_annots())
@@ -599,6 +611,45 @@ class DocumentTab(QWidget):
         if inserted:
             self._after_edit(inserted, inserted[0])
             self.message.emit(f"{len(inserted)} ページを挿入しました", 4000)
+
+    # ================================================================ タグ
+    def _after_tags(self, msg: str):
+        self.tag_panel.refresh()
+        self.stateChanged.emit()
+        self.message.emit(msg + "（Ctrl+Z で元に戻せます）", 4000)
+
+    def edit_tags(self, rows=None):
+        """選んだページのタグを付ける / 外す（ダイアログ）。"""
+        rows = list(rows or self.target_rows())
+        if not rows:
+            return
+        pages = (f"{rows[0] + 1} ページのタグ" if len(rows) == 1 else f"{len(rows)} ページのタグ")
+        dlg = TagDialog(self, [t for t, _n in self.doc.all_tags()],
+                        [self.doc.page_tags(r) for r in rows], pages)
+        if dlg.exec() != TagDialog.DialogCode.Accepted:
+            return
+        add, remove = dlg.changes()
+        if self._edit(lambda: self.doc.edit_tags(rows, add, remove)):
+            self._after_tags(f"{len(rows)} ページのタグを変更しました")
+
+    def remove_tag_from(self, rows, tag: str):
+        if self._edit(lambda: self.doc.remove_tags(rows, [tag])):
+            self._after_tags(f"{len(rows)} ページからタグ「{tag}」を外しました")
+
+    def rename_tag(self, tag: str):
+        new, ok = QInputDialog.getText(self, "タグの名前を変更", f"「{tag}」の新しい名前:", text=tag)
+        if ok and self._edit(lambda: self.doc.rename_tag(tag, new)):
+            self.tag_panel.refresh()
+            self.tag_panel.set_tag(" ".join(new.split()))
+            self._after_tags(f"タグ「{tag}」の名前を変更しました")
+
+    def delete_tag(self, tag: str):
+        n = len(self.doc.pages_with_tag(tag))
+        if QMessageBox.question(self, APP_NAME, f"タグ「{tag}」を {n} ページから外しますか？") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        if self._edit(lambda: self.doc.delete_tag(tag)):
+            self._after_tags(f"タグ「{tag}」を削除しました")
 
     def undo(self):
         if self.doc.undo() is not None:
@@ -768,6 +819,7 @@ class DocumentTab(QWidget):
             if tab is not None:
                 tab.linked_doc_replaced(self)
         self.outline.set_document(new)
+        self.tag_panel.set_document(new)
         self.form_panel.set_document(new)
         self._update_form_tab()
         self.annot_panel.set_document(new)

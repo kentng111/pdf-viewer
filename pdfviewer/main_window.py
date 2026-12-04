@@ -442,6 +442,8 @@ class MainWindow(QMainWindow):
         self.a_present_cur = self._act("プレゼンテーション（現在のページから）",
                                        lambda: self.start_presentation(False), "Shift+F5")
         self.a_outline = self._act("しおりを表示", self._show_outline, "Ctrl+B")
+        self.a_tags = self._act("タグを付ける / 外す...", T("edit_tags"), "Ctrl+Shift+T", None, "タグ")
+        self.a_tag_panel = self._act("タグの一覧を表示", self._show_tag_panel, None, None, "タグ一覧")
         self.a_present_settings = self._act("プレゼンテーションの設定...", self.present_settings_dialog)
         # ---- 第5段階
         self.a_merge = self._act("PDF を結合...", self.merge_dialog, "Ctrl+Shift+M", "ListAdd", "結合")
@@ -592,7 +594,7 @@ class MainWindow(QMainWindow):
                        self.a_crop, self.a_resize, self.a_page_numbers, self.a_watermark, self.a_nup, None,
                        self.a_gray, self.a_gray_all, self.a_flatten, self.a_flatten_all, self.a_ocr, self.a_ocr_all, None,
                        self.a_extract, self.a_split, None,
-                       self.a_select_all, self.a_select_range, None, self.a_add_bookmark))
+                       self.a_select_all, self.a_select_range, None, self.a_add_bookmark, self.a_tags))
         self.toolbar_menu = QMenu("ツールバー", self)
         self._fill(self.toolbar_menu, (self.a_toolbar_custom, None, self.a_tb_icon, self.a_tb_text, None,
                                        self.a_ic_small, self.a_ic_medium, self.a_ic_large, None,
@@ -614,7 +616,7 @@ class MainWindow(QMainWindow):
                        self.a_actual, None, layout_menu, self.a_vrot_cw, self.a_vrot_ccw, color_menu,
                        None, self.a_fullscreen, self.a_present, self.a_present_cur, self.a_present_settings, None,
                        self.a_mode_page, self.a_mode_grid, self.a_mode_details, split_menu, None,
-                       self.a_navigator, self.a_sidebar, self.a_outline, self.toolbar_menu, theme_menu, self.a_theme_toggle, None,
+                       self.a_navigator, self.a_sidebar, self.a_outline, self.a_tag_panel, self.toolbar_menu, theme_menu, self.a_theme_toggle, None,
                        self.a_palette, self.a_menu_custom, None, self.a_next_tab, self.a_prev_tab))
         m = self.menuBar().addMenu("移動(&G)")
         self.fav_menu = QMenu("お気に入りの位置", self)
@@ -857,6 +859,7 @@ class MainWindow(QMainWindow):
              ("fullscreen", self.a_fullscreen), ("present", self.a_present),
              ("present_cur", self.a_present_cur), ("present_settings", self.a_present_settings),
              ("sidebar", self.a_sidebar), ("outline", self.a_outline),
+             ("tags", self.a_tags), ("tag_panel", self.a_tag_panel),
              ("annot_visible", self.a_annot_visible), ("annot_panel", self.a_annot_panel),
              ("navigator", self.a_navigator), ("palette", self.a_palette), ("compare", self.a_compare),
              ("mode_page", self.a_mode_page), ("mode_grid", self.a_mode_grid),
@@ -1262,8 +1265,9 @@ class MainWindow(QMainWindow):
         tab.viewAdded.connect(lambda v, t=tab: (self._wire_view(t, v), self._apply_tab_prefs(t)))
         tab.activeViewChanged.connect(lambda t=tab: t is self.current_tab() and self._update_ui())
         tab.splitChanged.connect(lambda t=tab: t is self.current_tab() and self._update_split_actions())
-        tab.sidebar.setCurrentIndex(int(self.settings.get("sidebar_tab")))
-        tab.sidebar.currentChanged.connect(lambda i: self.settings.set("sidebar_tab", i))
+        self._restore_sidebar_page(tab)
+        tab.sidebar.currentChanged.connect(
+            lambda i, t=tab: self.settings.set("sidebar_page", t.sidebar.tabText(i)))
         self._apply_tab_prefs(tab)
         prev = self.tabs.currentWidget()
         idx = self.tabs.addTab(tab, tab.title())
@@ -1606,7 +1610,8 @@ class MainWindow(QMainWindow):
                   self.a_find, self.a_find_next, self.a_find_prev, self.a_copy, self.a_paste_annot, self.a_print,
                   self.a_props, *self.tool_actions.values(),
                   self.a_vrot_cw, self.a_vrot_ccw, self.a_present, self.a_present_cur,
-                  self.a_outline, *self.layout_actions.values(), self.a_cover, self.a_rtl):
+                  self.a_outline, self.a_tags, self.a_tag_panel,
+                  *self.layout_actions.values(), self.a_cover, self.a_rtl):
             a.setEnabled(has)
         if has:
             opt = tab.active_view.layout_options()
@@ -2172,7 +2177,7 @@ class MainWindow(QMainWindow):
             "export_images": "export_images", "extract_images": "extract_images", "attachments": "attachment",
             "protect": "lock", "unprotect": "unlock", "flatten": "flatten", "flatten_all": "flatten_all",
             "crop": "crop", "resize": "resize", "nup": "nup", "page_numbers": "page_numbers",
-            "watermark": "watermark", "fit_content": "fit_content",
+            "watermark": "watermark", "fit_content": "fit_content", "tags": "tag", "tag_panel": "tag",
             "apply_redact": "apply_redact", "redact_hits": "redact_hits", "fav_add": "fav_add",
             "fav_manage": "fav_manage",
             "annot_visible": "eye", "annot_panel": "list", "theme_toggle": "theme_toggle",
@@ -2348,6 +2353,27 @@ class MainWindow(QMainWindow):
     def _save_layout_default(self, tab: DocumentTab):
         # 並べ方はファイルごとに覚える（_remember_page）。全体の既定は設定画面で選ぶ
         self._update_ui()
+
+    def _restore_sidebar_page(self, tab):
+        """最後に開いていたサイドバーのタブ（名前で覚える。v0.23 までの番号も読む）。"""
+        name = self.settings.get("sidebar_page") or ""
+        if not name:
+            old = ("ページ", "しおり", "検索", "フォーム", "注釈")
+            k = int(self.settings.get("sidebar_tab") or 0)
+            name = old[k] if 0 <= k < len(old) else "ページ"
+        for i in range(tab.sidebar.count()):
+            if tab.sidebar.tabText(i) == name and tab.sidebar.isTabVisible(i):
+                tab.sidebar.setCurrentIndex(i)
+                return
+
+    def _show_tag_panel(self):
+        tab = self.current_tab()
+        if tab:
+            if not self.a_sidebar.isChecked():
+                self.a_sidebar.setChecked(True)
+                self._toggle_sidebar()
+            tab.sidebar.setCurrentWidget(tab.tag_panel)
+            tab.tag_panel.list.setFocus()
 
     def _show_outline(self):
         tab = self.current_tab()
@@ -2789,7 +2815,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._fill(m, (self.a_delete, None, self.a_rot_cw, self.a_rot_ccw, None, self.a_extract,
                        self.a_blank, self.a_ins_images, self.a_ins_before, self.a_ins_after, self.a_dup, None,
-                       self.a_reverse, self.a_duplex, None, self.a_select_all))
+                       self.a_reverse, self.a_duplex, None, self.a_tags, None, self.a_select_all))
         m.exec(global_pos)
 
 

@@ -39,6 +39,13 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   ユーザーの既定（PRINTER_INFO_9）を差し替えてすぐ戻す（Qt は setPrinterName 時に読み込んで写しを持つ）。
   プリンターごとに `print_devmodes`（base64）。テスト gui38（`os._exit` だと終了時に落ちるので `sys.exit`）。実機の Brother MFC-J7210CDW で画面・印刷結果とも確認済み（2026-12-04）
 
+- v0.24.0: **ページのタグ**。保存先はページの `/PieceInfo/PDF1/Private/Tags`（JSON 配列・ASCII エスケープ、`page_tags.py`）。
+  `insert_pdf` では引き継がれないので `build()` の `_write_tags` で毎回書く。モデルは `PdfDocument.tags`
+  = 変えたページだけ `(src, index) -> タプル`（状態の 7 番目。複製したページは同じキーなのでタグも共有＝注釈と同じ）。
+  サイドバーの「タグ」= `tag_panel.TagPanel`（`thumb_model` を `TagFilterModel` で絞る。選ぶと `thumbs.select_rows`）。
+  サイドバーのタブは**名前で**記録（設定 `sidebar_page`、`MainWindow._restore_sidebar_page`。旧 `sidebar_tab` の番号も読む）。
+  テスト test_page_tags・gui39（終わりは `sys.exit`）。**実機の右クリック・見た目は未確認**
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布

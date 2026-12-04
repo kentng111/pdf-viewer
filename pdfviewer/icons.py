@@ -596,6 +596,18 @@ def _draw(p: QPainter, name: str, c: QColor):
         p.setBrush(ACCENT)
         p.drawEllipse(QPointF(24, 7), 4.5, 4.5)
         p.setBrush(Qt.BrushStyle.NoBrush)
+    elif n == "tag":
+        path = QPainterPath()          # 値札の形（左上に穴）
+        path.moveTo(4, 6)
+        path.lineTo(15, 6)
+        path.lineTo(28, 19)
+        path.lineTo(19, 28)
+        path.lineTo(6, 15)
+        path.closeSubpath()
+        p.setBrush(QColor(ACCENT.red(), ACCENT.green(), ACCENT.blue(), 60))
+        p.drawPath(path)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(9, 10, 4, 4)
     elif n == "quit":
         p.drawRect(4, 4, 16, 24)
         _arrow(p, 14, 16, 29, 16, 4)

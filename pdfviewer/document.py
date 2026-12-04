@@ -7,6 +7,7 @@
   - しおり（編集したときだけ。それまでは元ファイルのしおりを使う）
   - フォームの入力値
   - 注釈（追加したもの・元からあるものへの変更や削除）
+  - ページのタグ（変えたページだけ。それ以外はファイルに書かれたタグ）
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from typing import Callable, Iterable, NamedTuple, Sequence
 import pymupdf as fitz
 
 from . import annots as A
+from . import page_tags as T
 
 
 class PageRef(NamedTuple):
@@ -174,6 +176,9 @@ class PdfDocument:
         self._size_cache: dict[tuple[int, int], tuple[float, float]] = {}
         self._link_cache: dict[tuple[int, int], list[dict]] = {}
         self._label_cache: dict[tuple[int, int], str] = {}
+        # タグ: 変えたページだけ (ソース, ページ) -> タグのタプル。それ以外はソースのページに書かれたもの
+        self.tags: dict[tuple[int, int], tuple] = {}
+        self._tag_cache: dict[tuple[int, int], tuple] = {}
 
     # ------------------------------------------------------------ 開く/閉じる
     @classmethod
@@ -463,6 +468,102 @@ class PdfDocument:
                 self._label_cache[key] = ""
         return self._label_cache[key]
 
+    # ------------------------------------------------------------ タグ
+    def _src_tags(self, src: int, index: int) -> tuple:
+        key = (src, index)
+        if key not in self._tag_cache:
+            self._tag_cache[key] = T.read(self.sources[src].doc, index)
+        return self._tag_cache[key]
+
+    def _tags_of(self, ref: PageRef) -> tuple:
+        key = (ref.src, ref.index)
+        return self.tags[key] if key in self.tags else self._src_tags(*key)
+
+    def page_tags(self, i: int) -> tuple:
+        """ページ i のタグ。"""
+        return self._tags_of(self.pages[i])
+
+    def all_tags(self) -> list[tuple[str, int]]:
+        """文書にあるタグと、それが付いたページ数（名前順）。"""
+        count: dict[str, int] = {}
+        for ref in self.pages:
+            for t in self._tags_of(ref):
+                count[t] = count.get(t, 0) + 1
+        return sorted(count.items(), key=lambda kv: kv[0].casefold())
+
+    def pages_with_tag(self, tag: str | None = None) -> list[int]:
+        """タグ tag が付いたページ（None ならタグが1つでも付いたページ）。"""
+        return [i for i, ref in enumerate(self.pages)
+                if (tag in self._tags_of(ref) if tag is not None else self._tags_of(ref))]
+
+    def _change_tags(self, refs, fn, desc: str) -> bool:
+        new = dict(self.tags)
+        for ref in refs:
+            old = self._tags_of(ref)
+            tags = T.clean(fn(old))
+            key = (ref.src, ref.index)
+            if tags == self._src_tags(*key):
+                new.pop(key, None)
+            else:
+                new[key] = tags
+        return self._apply(desc, tags=new)
+
+    def add_tags(self, indices: Sequence[int], tags) -> bool:
+        """選んだページにタグを付ける。"""
+        idx = self._check(indices)
+        tags = T.clean(tags)
+        if not tags:
+            return False
+        return self._change_tags([self.pages[i] for i in idx], lambda old: old + tags,
+                                 f"{len(idx)} ページにタグ「{'、'.join(tags)}」を付ける")
+
+    def remove_tags(self, indices: Sequence[int], tags) -> bool:
+        """選んだページからタグを外す。"""
+        idx = self._check(indices)
+        drop = set(T.clean(tags))
+        return self._change_tags([self.pages[i] for i in idx],
+                                 lambda old: tuple(t for t in old if t not in drop),
+                                 f"{len(idx)} ページのタグを外す")
+
+    def edit_tags(self, indices: Sequence[int], add=(), remove=()) -> bool:
+        """選んだページに add を付け、remove を外す（1回の「元に戻す」で戻る）。"""
+        idx = self._check(indices)
+        add, drop = T.clean(add), set(T.clean(remove)) - set(T.clean(add))
+        return self._change_tags([self.pages[i] for i in idx],
+                                 lambda old: tuple(t for t in old if t not in drop) + add,
+                                 f"{len(idx)} ページのタグを変更")
+
+    def set_tags(self, indices: Sequence[int], tags) -> bool:
+        """選んだページのタグをそっくり置き換える。"""
+        idx = self._check(indices)
+        tags = T.clean(tags)
+        return self._change_tags([self.pages[i] for i in idx], lambda old: tags,
+                                 f"{len(idx)} ページのタグを変更")
+
+    def rename_tag(self, old: str, new: str) -> bool:
+        """文書全体でタグの名前を変える（同じ名前が既にあればまとめる）。"""
+        new_t = T.clean([new])
+        if not new_t or new_t[0] == old:
+            return False
+        return self._change_tags(self.pages,
+                                 lambda tags: tuple(new_t[0] if t == old else t for t in tags),
+                                 f"タグ「{old}」を「{new_t[0]}」に変更")
+
+    def delete_tag(self, tag: str) -> bool:
+        """文書全体からタグを消す。"""
+        return self._change_tags(self.pages, lambda tags: tuple(t for t in tags if t != tag),
+                                 f"タグ「{tag}」を削除")
+
+    def _write_tags(self, refs: list[PageRef], out: fitz.Document) -> None:
+        """タグを書き出すページに書く（ページのコピーでは引き継がれないため）。"""
+        for k, ref in enumerate(refs):
+            tags = self._tags_of(ref)
+            if tags:
+                try:
+                    T.write(out, k, tags)
+                except Exception:
+                    pass
+
     # ------------------------------------------------------------ テキスト
     # PyMuPDF のテキスト座標は「回転前」の座標系なので、rotation_matrix で
     # page.rect の座標系（表示・リンクと同じ）に変換してから使う。
@@ -535,11 +636,13 @@ class PdfDocument:
 
     def _state(self) -> tuple:
         return (tuple(self.pages), self.toc, tuple(sorted(self.forms.items(), key=lambda kv: kv[0])),
-                tuple(sorted(self.annots.items(), key=lambda kv: kv[0])), self.meta, self.links_edit)
+                tuple(sorted(self.annots.items(), key=lambda kv: kv[0])), self.meta, self.links_edit,
+                tuple(sorted(self.tags.items())))
 
     def _set_state(self, state: tuple) -> None:
-        pages, toc, forms, annots, meta, links_edit = state
+        pages, toc, forms, annots, meta, links_edit, tags = state
         self.links_edit = links_edit
+        self.tags = dict(tags)
         self.pages = list(pages)
         self.toc = toc
         self.meta = meta
@@ -566,13 +669,14 @@ class PdfDocument:
 
     def _apply(self, desc: str, new_pages: Iterable[PageRef] | None = None,
                toc=_KEEP, forms: dict | None = None, annots: dict | None = None, meta=_KEEP,
-               links=_KEEP) -> bool:
+               links=_KEEP, tags: dict | None = None) -> bool:
         new = (tuple(new_pages) if new_pages is not None else tuple(self.pages),
                self.toc if toc is _KEEP else toc,
                tuple(sorted((forms if forms is not None else self.forms).items(), key=lambda kv: kv[0])),
                tuple(sorted((annots if annots is not None else self.annots).items(), key=lambda kv: kv[0])),
                self.meta if meta is _KEEP else meta,
-               self.links_edit if links is _KEEP else links)
+               self.links_edit if links is _KEEP else links,
+               tuple(sorted((tags if tags is not None else self.tags).items())))
         if new == self._state():
             return False
         self._undo.append((desc, self._state()))
@@ -1744,6 +1848,7 @@ class PdfDocument:
             if with_toc:
                 self._copy_toc(refs, out)
         self._copy_page_labels(refs, out)
+        self._write_tags(refs, out)
         return out
 
     def _copy_page_labels(self, refs: list[PageRef], out: fitz.Document) -> None:
