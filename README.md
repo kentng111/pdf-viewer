@@ -46,7 +46,7 @@ Python + PySide6 + PyMuPDF で作った、SumatraPDF の代わりに使う Windo
 | フォルダ内の前 / 次のファイル | Ctrl+Shift+PgUp / Ctrl+Shift+PgDown（名前順） |
 | 前回のタブを復元 | 起動時に自動（設定でオフにできる。別ウィンドウの分は記録しない） |
 | 文書のプロパティ（情報の編集も） | Alt+Enter |
-| 印刷 | Ctrl+P（自作の印刷画面: 範囲・用紙・拡大縮小・1枚に 2/4 ページ・両面・白黒、プレビュー付き） |
+| 印刷 | Ctrl+P（自作の印刷画面: 範囲・用紙・拡大縮小・1枚に 2/4 ページ・両面・白黒、プレビュー付き）。「詳細設定...」でプリンター自身の設定画面（印刷品質・トレイなど。プリンターごとに記憶） |
 | 設定 / コマンドパレット | Ctrl+, / Ctrl+K（Ctrl+Shift+P） |
 | ショートカット・ツールバーのカスタマイズ | ファイル メニュー / ツールバーを右クリック |
 
@@ -242,6 +242,7 @@ pdfviewer/forms.py            フォーム入力パネル
 pdfviewer/presentation.py     プレゼンテーション・発表者ビュー
 pdfviewer/printing.py         印刷
 pdfviewer/print_dialog.py     印刷画面（設定とプレビュー）
+pdfviewer/printer_driver.py   プリンタードライバー自身の設定画面（Windows）
 pdfviewer/properties.py       文書のプロパティ
 pdfviewer/compare.py          2つの PDF の比較
 pdfviewer/toolbar.py          ツールバーのカスタマイズ

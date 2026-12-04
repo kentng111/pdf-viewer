@@ -31,6 +31,7 @@ DEFAULTS: dict = {
     "tool": "hand",               # hand / text / area
     "print_scaling": "shrink",    # fit / shrink / actual
     "print_opts": {},             # 印刷ダイアログで最後に選んだ設定
+    "print_devmodes": {},         # プリンター名 -> ドライバーの詳細設定（DEVMODE の base64）
     "tb_theme_added": False,      # ツールバーにテーマ切り替えを一度追加した（v0.10.0）
     "toolbar_items": None,        # None なら初期状態（toolbar.DEFAULT_ITEMS）
     "toolbar_styles": None,       # ボタンごとの表示形式（None なら toolbar.DEFAULT_STYLES）

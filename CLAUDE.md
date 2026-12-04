@@ -34,6 +34,11 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   幅に合わせる・ページ全体・実寸は checkable で `_sync_zoom_checks`。テスト gui37。
   v0.22.1: 数のプルダウン（太さ・サイズ等）は**大きい順に並べる**（Qt はホイール上・↑で1つ上の項目へ動くため）。選ぶときは `text_controls.select_nearest`（番号で選ばない）。**実機の仮想デスクトップ切り替えは未確認**
 
+- v0.23.0: 印刷画面の「詳細設定...」= **ドライバー自身の設定画面**（`printer_driver.edit` = DocumentProperties）。
+  Qt に DEVMODE を渡す公開 API がないため、`printer_driver.with_settings` で QPrinter を作る一瞬だけ
+  ユーザーの既定（PRINTER_INFO_9）を差し替えてすぐ戻す（Qt は setPrinterName 時に読み込んで写しを持つ）。
+  プリンターごとに `print_devmodes`（base64）。テスト gui38（`os._exit` だと終了時に落ちるので `sys.exit`）。**実機の Brother の画面・印刷結果は未確認**
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布

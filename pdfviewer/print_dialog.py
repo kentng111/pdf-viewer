@@ -12,7 +12,9 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QProgressDialog, QPushButton, QRadioButton,
                                QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME
+import base64
+
+from . import APP_NAME, printer_driver
 from .document import PdfDocument
 from .printing import (SCALING, PrintOptions, draw_sheet, layout_sheets,
                        parse_ranges, render_to_printer)
@@ -67,6 +69,12 @@ class PrintDialog(QDialog):
         self.printer = QPrinter(QPrinter.PrinterMode.HighResolution)
         self.printer.setDocName(title)
         saved = dict(settings.get("print_opts") or {})
+        self._devmodes: dict[str, bytes] = {}   # プリンター名 -> ドライバーの詳細設定
+        for k, v in (settings.get("print_devmodes") or {}).items():
+            try:
+                self._devmodes[k] = base64.b64decode(v)
+            except (ValueError, TypeError):
+                pass
         self._sheet_index = 0
         self._sheets = []
 
@@ -83,7 +91,7 @@ class PrintDialog(QDialog):
             self.printer_box.setCurrentText(pick)
         self.printer_box.currentTextChanged.connect(self._on_printer)
         b_adv = QPushButton("詳細設定...")
-        b_adv.setToolTip("Windows の印刷画面でプリンター固有の設定をする")
+        b_adv.setToolTip("プリンター（ドライバー）自身の設定画面を開く（印刷品質・用紙トレイなど）")
         b_adv.clicked.connect(self._advanced)
         row = QHBoxLayout()
         row.addWidget(self.printer_box, 1)
@@ -231,7 +239,8 @@ class PrintDialog(QDialog):
     def _on_printer(self, name: str, first: bool = False):
         info = QPrinterInfo.printerInfo(name)
         if not info.isNull():
-            self.printer.setPrinterName(name)
+            if not self._load_driver_settings(name):
+                self.printer.setPrinterName(name)
         saved = dict(self.settings.get("print_opts") or {})
         want = self.paper_box.currentData() if not first else saved.get("paper")
         self.paper_box.blockSignals(True)
@@ -282,7 +291,71 @@ class PrintDialog(QDialog):
                      .get(d, QPrinter.DuplexMode.DuplexNone))
         pr.setColorMode(QPrinter.ColorMode.GrayScale if self.color.currentData() else QPrinter.ColorMode.Color)
 
+    def _load_driver_settings(self, name: str) -> bool:
+        """ドライバーの詳細設定を覚えていれば、それを持った QPrinter に作り直す。"""
+        dm = self._devmodes.get(name)
+        if not dm or not printer_driver.available:
+            return False
+
+        def make():
+            pr = QPrinter(QPrinter.PrinterMode.HighResolution)
+            pr.setPrinterName(name)
+            return pr
+        try:
+            pr = printer_driver.with_settings(name, printer_driver.current(name, dm), make)
+        except OSError:
+            return False
+        pr.setDocName(self.title)
+        self.printer = pr
+        return True
+
     def _advanced(self):
+        """プリンタードライバー自身の設定画面を開く。使えなければ Windows 標準の印刷画面。"""
+        name = self.printer_box.currentText()
+        if printer_driver.available and not QPrinterInfo.printerInfo(name).isNull():
+            try:
+                self._driver_dialog(name)
+                return
+            except OSError:
+                pass
+        self._windows_dialog()
+
+    def _driver_dialog(self, name: str):
+        self._apply_to_printer()
+        dm = self._devmodes.get(name) or printer_driver.current(name)
+        d = self.duplex.currentData() if self.duplex.isEnabled() else None
+        dm = printer_driver.set_fields(
+            dm,
+            orientation=2 if self.orient.currentData() == "landscape" else 1,
+            paper=self._page_size().windowsId() or None,
+            copies=self.copies.value(), collate=1 if self.collate.isChecked() else 0,
+            color=1 if self.color.currentData() else 2,
+            duplex={"none": 1, "long": 2, "short": 3}.get(d) if d else None)
+        out = printer_driver.edit(name, int(self.winId()), dm)
+        if out is None:
+            return
+        self._devmodes[name] = out
+        self._load_driver_settings(name)
+        f = printer_driver.get_fields(out)
+        if "orientation" in f:
+            self.orient.setCurrentIndex(1 if f["orientation"] == 2 else 0)
+        if f.get("paper"):
+            pid = QPageSize.id(f["paper"])
+            if pid != QPageSize.PageSizeId.Custom:
+                k = self.paper_box.findData(QPageSize(pid).key())
+                if k >= 0:
+                    self.paper_box.setCurrentIndex(k)
+        if f.get("copies", 0) > 0:
+            self.copies.setValue(f["copies"])
+        if "collate" in f:
+            self.collate.setChecked(f["collate"] == 1)
+        if "color" in f:
+            self.color.setCurrentIndex(1 if f["color"] == 1 else 0)
+        if "duplex" in f and self.duplex.isEnabled():
+            self.duplex.setCurrentIndex(max(0, self.duplex.findData({2: "long", 3: "short"}.get(f["duplex"], "none"))))
+        self._update()
+
+    def _windows_dialog(self):
         """Windows 標準の印刷画面でプリンター固有の設定（用紙トレイなど）をする。"""
         self._apply_to_printer()
         dlg = QPrintDialog(self.printer, self)
@@ -368,6 +441,8 @@ class PrintDialog(QDialog):
             "percent": self.percent.value(), "per_sheet": self.per_sheet.currentData(),
             "auto_rotate": self.auto_rotate.isChecked(), "grayscale": bool(self.color.currentData()),
             "duplex": self.duplex.currentData()})
+        self.settings.set("print_devmodes", {k: base64.b64encode(v).decode("ascii")
+                                             for k, v in self._devmodes.items()})
         self.settings.save()
 
     def _print(self):
