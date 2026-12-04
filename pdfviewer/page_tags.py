@@ -62,3 +62,28 @@ def write(doc: fitz.Document, index: int, tags) -> None:
     doc.xref_set_key(xref, TAGS_KEY, fitz.get_pdf_str(json.dumps(list(tags), ensure_ascii=True)))
     stamp = time.strftime("D:%Y%m%d%H%M%S")
     doc.xref_set_key(xref, PIECE + "/LastModified", fitz.get_pdf_str(stamp))
+
+
+# ---------------------------------------------------------------- 色タグ
+# 色タグは "#RRGGBB"（大文字）のタグ。それ以外の文字のタグ（v0.24）は画面に出さないが、ファイルには残す。
+DEFAULT_COLORS = ("#E53935", "#FB8C00", "#43A047", "#1E88E5", "#8E24AA")   # 赤・オレンジ・緑・青・紫
+
+
+def is_color(tag: str) -> bool:
+    if len(tag) != 7 or tag[0] != "#":
+        return False
+    try:
+        int(tag[1:], 16)
+    except ValueError:
+        return False
+    return True
+
+
+def norm_color(value) -> str | None:
+    """"#e53935" / QColor の name() などを "#E53935" にそろえる。色でなければ None。"""
+    s = str(value or "").strip().upper()
+    return s if is_color(s) else None
+
+
+def colors_of(tags) -> tuple[str, ...]:
+    return tuple(t for t in tags if is_color(t))

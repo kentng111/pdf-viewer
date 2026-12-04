@@ -96,6 +96,37 @@ check("別の文書へのコピー", b.page_tags(0) == ("修正",) and b.page_ta
 a.close()
 b.close()
 
+# ---- 色タグ（v0.25）
+R, G, B = T.DEFAULT_COLORS[0], T.DEFAULT_COLORS[2], T.DEFAULT_COLORS[3]
+check("色の判定", T.is_color(R) and not T.is_color("図面") and T.norm_color("#e53935") == "#E53935")
+c = PdfDocument.open(src)
+c.add_tags([1], ["文字のタグ"])
+c.toggle_color([0, 1], "#e53935")
+check("色を付ける（小文字でも同じ色）", c.page_colors(0) == (R,) and c.page_colors(1) == (R,))
+check("文字のタグは色に出ないが残る", "文字のタグ" in c.page_tags(1))
+c.toggle_color([1, 2], G)
+c.toggle_color([3], B)
+check("色が1つでも付いたページ", c.pages_with_colors() == [0, 1, 2, 3])
+check("赤か青（どれか）", c.pages_with_colors([R, B]) == [0, 1, 3])
+check("緑だけ", c.pages_with_colors([G]) == [1, 2])
+check("使われている色の順", c.doc_colors() == [R, G, B])
+c.toggle_color([0, 1], R)
+check("全部に付いていれば外す", c.pages_with_colors([R]) == [])
+c.toggle_color([1, 2], G)
+check("ほかは残る", c.pages_with_colors([G]) == [] and c.page_colors(3) == (B,))
+c.toggle_color([1], R)
+c.toggle_color([1], B)
+c.clear_colors([1])
+check("色をすべて外しても文字のタグは残る", c.page_colors(1) == () and c.page_tags(1) == ("文字のタグ",))
+c.undo()
+check("元に戻す", c.page_colors(1) == (R, B))
+out3 = os.path.join(tmp, "d.pdf")
+c.save(out3)
+c.close()
+e = PdfDocument.open(out3)
+check("色タグも保存される", e.page_colors(1) == (R, B) and e.page_colors(3) == (B,))
+e.close()
+
 # ほかのビューア（PDFium）でも普通に開けること
 try:
     from PySide6.QtPdf import QPdfDocument

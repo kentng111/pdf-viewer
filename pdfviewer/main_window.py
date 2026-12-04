@@ -442,8 +442,7 @@ class MainWindow(QMainWindow):
         self.a_present_cur = self._act("プレゼンテーション（現在のページから）",
                                        lambda: self.start_presentation(False), "Shift+F5")
         self.a_outline = self._act("しおりを表示", self._show_outline, "Ctrl+B")
-        self.a_tags = self._act("タグを付ける / 外す...", T("edit_tags"), "Ctrl+Shift+T", None, "タグ")
-        self.a_tag_panel = self._act("タグの一覧を表示", self._show_tag_panel, None, None, "タグ一覧")
+        self.a_tags = self._act("色タグを付ける / 外す...", T("color_menu"), "Ctrl+Shift+T", None, "色タグ")
         self.a_present_settings = self._act("プレゼンテーションの設定...", self.present_settings_dialog)
         # ---- 第5段階
         self.a_merge = self._act("PDF を結合...", self.merge_dialog, "Ctrl+Shift+M", "ListAdd", "結合")
@@ -616,7 +615,7 @@ class MainWindow(QMainWindow):
                        self.a_actual, None, layout_menu, self.a_vrot_cw, self.a_vrot_ccw, color_menu,
                        None, self.a_fullscreen, self.a_present, self.a_present_cur, self.a_present_settings, None,
                        self.a_mode_page, self.a_mode_grid, self.a_mode_details, split_menu, None,
-                       self.a_navigator, self.a_sidebar, self.a_outline, self.a_tag_panel, self.toolbar_menu, theme_menu, self.a_theme_toggle, None,
+                       self.a_navigator, self.a_sidebar, self.a_outline, self.toolbar_menu, theme_menu, self.a_theme_toggle, None,
                        self.a_palette, self.a_menu_custom, None, self.a_next_tab, self.a_prev_tab))
         m = self.menuBar().addMenu("移動(&G)")
         self.fav_menu = QMenu("お気に入りの位置", self)
@@ -859,7 +858,7 @@ class MainWindow(QMainWindow):
              ("fullscreen", self.a_fullscreen), ("present", self.a_present),
              ("present_cur", self.a_present_cur), ("present_settings", self.a_present_settings),
              ("sidebar", self.a_sidebar), ("outline", self.a_outline),
-             ("tags", self.a_tags), ("tag_panel", self.a_tag_panel),
+             ("tags", self.a_tags),
              ("annot_visible", self.a_annot_visible), ("annot_panel", self.a_annot_panel),
              ("navigator", self.a_navigator), ("palette", self.a_palette), ("compare", self.a_compare),
              ("mode_page", self.a_mode_page), ("mode_grid", self.a_mode_grid),
@@ -1265,6 +1264,9 @@ class MainWindow(QMainWindow):
         tab.viewAdded.connect(lambda v, t=tab: (self._wire_view(t, v), self._apply_tab_prefs(t)))
         tab.activeViewChanged.connect(lambda t=tab: t is self.current_tab() and self._update_ui())
         tab.splitChanged.connect(lambda t=tab: t is self.current_tab() and self._update_split_actions())
+        tab.set_tag_colors(self._tag_colors())
+        tab.color_filter.addRequested.connect(self._add_tag_color)
+        tab.color_filter.removeRequested.connect(self._remove_tag_color)
         self._restore_sidebar_page(tab)
         tab.sidebar.currentChanged.connect(
             lambda i, t=tab: self.settings.set("sidebar_page", t.sidebar.tabText(i)))
@@ -1610,7 +1612,7 @@ class MainWindow(QMainWindow):
                   self.a_find, self.a_find_next, self.a_find_prev, self.a_copy, self.a_paste_annot, self.a_print,
                   self.a_props, *self.tool_actions.values(),
                   self.a_vrot_cw, self.a_vrot_ccw, self.a_present, self.a_present_cur,
-                  self.a_outline, self.a_tags, self.a_tag_panel,
+                  self.a_outline, self.a_tags,
                   *self.layout_actions.values(), self.a_cover, self.a_rtl):
             a.setEnabled(has)
         if has:
@@ -2177,7 +2179,7 @@ class MainWindow(QMainWindow):
             "export_images": "export_images", "extract_images": "extract_images", "attachments": "attachment",
             "protect": "lock", "unprotect": "unlock", "flatten": "flatten", "flatten_all": "flatten_all",
             "crop": "crop", "resize": "resize", "nup": "nup", "page_numbers": "page_numbers",
-            "watermark": "watermark", "fit_content": "fit_content", "tags": "tag", "tag_panel": "tag",
+            "watermark": "watermark", "fit_content": "fit_content", "tags": "tag",
             "apply_redact": "apply_redact", "redact_hits": "redact_hits", "fav_add": "fav_add",
             "fav_manage": "fav_manage",
             "annot_visible": "eye", "annot_panel": "list", "theme_toggle": "theme_toggle",
@@ -2366,14 +2368,31 @@ class MainWindow(QMainWindow):
                 tab.sidebar.setCurrentIndex(i)
                 return
 
-    def _show_tag_panel(self):
-        tab = self.current_tab()
-        if tab:
-            if not self.a_sidebar.isChecked():
-                self.a_sidebar.setChecked(True)
-                self._toggle_sidebar()
-            tab.sidebar.setCurrentWidget(tab.tag_panel)
-            tab.tag_panel.list.setFocus()
+    # ---- 色タグの色の一覧（設定 tag_colors。すべての文書で共通）
+    def _tag_colors(self) -> list[str]:
+        from .page_tags import norm_color
+        return [c for c in (norm_color(x) for x in self.settings.get("tag_colors") or []) if c]
+
+    def _set_tag_colors(self, colors):
+        self.settings.set("tag_colors", list(colors))
+        self.settings.save()
+        for t in self.all_tabs():
+            t.set_tag_colors(colors)
+
+    def _add_tag_color(self):
+        from PySide6.QtGui import QColor
+        c = QColorDialog.getColor(QColor("#607D8B"), self, "色タグに使う色を追加")
+        if not c.isValid():
+            return
+        from .page_tags import norm_color
+        cur = self._tag_colors()
+        new = norm_color(c.name())
+        if new and new not in cur:
+            self._set_tag_colors(cur + [new])
+
+    def _remove_tag_color(self, color: str):
+        """色の一覧から外す（ページに付いた印はそのまま。その文書を開いている間は一覧にも残る）。"""
+        self._set_tag_colors([c for c in self._tag_colors() if c != color])
 
     def _show_outline(self):
         tab = self.current_tab()
@@ -2815,8 +2834,13 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._fill(m, (self.a_delete, None, self.a_rot_cw, self.a_rot_ccw, None, self.a_extract,
                        self.a_blank, self.a_ins_images, self.a_ins_before, self.a_ins_after, self.a_dup, None,
-                       self.a_reverse, self.a_duplex, None, self.a_tags, None, self.a_select_all))
-        m.exec(global_pos)
+                       self.a_reverse, self.a_duplex, None))
+        cm = m.addMenu(self._tool_icon("tag"), "色タグ")
+        tab.fill_color_menu(cm)
+        m.addSeparator()
+        self._fill(m, (self.a_select_all,))
+        from . import color_tags
+        color_tags.exec_menu(m, global_pos)
 
 
 class DropTabBar(QTabBar):

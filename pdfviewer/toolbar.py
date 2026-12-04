@@ -38,7 +38,7 @@ GROUPS = [
                  "sign", "tags"]),
     ("表示・移動", ["zoom_out", "zoom_box", "zoom_in", "fit_width", "fit_page", "actual", "page_box",
                 "back", "fwd", "single", "continuous", "facing", "facing_cont", "cover", "rtl",
-                "vrot_cw", "vrot_ccw", "mode_page", "mode_grid", "mode_details", "sidebar", "outline", "tag_panel",
+                "vrot_cw", "vrot_ccw", "mode_page", "mode_grid", "mode_details", "sidebar", "outline",
                 "navigator", "fullscreen", "present", "present_cur", "present_settings",
                 "split_view", "split_orient", "split_sync", "compare"]),
     ("注釈", ["annot_visible", "annot_panel", "annot_color", "annot_toolbar", "stamp_designer"]),

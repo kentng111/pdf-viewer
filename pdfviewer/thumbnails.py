@@ -4,6 +4,8 @@
 - ドラッグ＆ドロップで並べ替え（実際の移動は PdfDocument に依頼 → 元に戻せる）
 - エクスプローラーから PDF・画像をドロップするとその位置に挿入
 - 別のタブ・別のウィンドウ（別に起動したこのアプリ）とページをやり取りできる
+- 色タグ: サイドバーではサムネイルの左に、一覧ビューでは左上に色の丸。サイドバーでマウスを乗せると
+  下に色の丸が並び、クリックで付ける / 外す（colorToggled）
   ページとページの間に落とすと挿入、ページの真ん中に落とすとそのページと差し替え
   Shift を押しながら落とすと移動（元の文書から消える）
 """
@@ -19,6 +21,7 @@ from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPalette, QPen, QPixma
 from PySide6.QtWidgets import (QAbstractItemView, QListView, QStyle,
                                QStyledItemDelegate)
 
+from .color_tags import draw_dot, draw_dots
 from .document import IMAGE_EXTS, PageRef, PdfDocument
 from .viewer import pixmap_to_qpixmap
 
@@ -33,6 +36,10 @@ MIME_PDF = "application/x-pdfviewer-pdf"       # 別のウィンドウ（別プ�
 MIME_OWNER = "application/x-pdfviewer-owner"   # ドラッグ元のプロセス
 CACHE_MAX = 600
 GRID_MIN, GRID_MAX = 80, 480                   # 一覧ビューの大きさの範囲（幅 px）
+COLOR_ROLE = Qt.ItemDataRole.UserRole + 1      # ページの色タグ
+GUTTER = 12      # サイドバーのサムネイルの左の、色の丸の欄
+DOT = 8          # サイドバーの色の丸の大きさ
+HOVER_DOT = 14   # マウスを乗せたときに出す、色を付ける丸の大きさ
 
 
 class PagesMime(QMimeData):
@@ -71,6 +78,7 @@ class ThumbnailModel(QAbstractListModel):
         self.doc: PdfDocument | None = None
         self.dpr = 1.0
         self.tw, self.th = width, round(width * THUMB_H / THUMB_W)
+        self.palette_colors: list[str] = []   # マウスを乗せたときに並べる色（設定の色＋文書の色）
         self._cache: OrderedDict[PageRef, QPixmap] = OrderedDict()
         self._queue: OrderedDict[PageRef, int] = OrderedDict()
         self._timer = QTimer(self, singleShot=True, interval=0)
@@ -129,6 +137,8 @@ class ThumbnailModel(QAbstractListModel):
             else:
                 self._cache.move_to_end(key)
             return pm
+        if role == COLOR_ROLE:
+            return self.doc.page_colors(row)
         if role == Qt.ItemDataRole.UserRole:   # 表示サイズ（論理px）
             w, h = self.doc.page_size(row)
             s = min(self.tw / w, self.th / h)
@@ -183,6 +193,32 @@ class ThumbnailModel(QAbstractListModel):
 
 
 class ThumbnailDelegate(QStyledItemDelegate):
+    def _gutter(self) -> int:
+        v = self.parent()
+        return GUTTER if isinstance(v, ThumbnailView) and not v.grid else 0
+
+    def image_rect(self, r: QRect, index) -> QRect:
+        """項目の中のページの絵の位置（描画とマウスの当たり判定で共通）。"""
+        size: QSize = index.data(Qt.ItemDataRole.UserRole)
+        g = self._gutter()
+        img = QRect(0, 0, size.width(), size.height())
+        img.moveTop(r.y() + PAD_TOP)
+        img.moveLeft(r.x() + g + (r.width() - g - size.width()) // 2)
+        return img
+
+    @staticmethod
+    def hover_rects(img: QRect, n: int) -> list[QRect]:
+        """マウスを乗せたときの色の丸の位置（絵の下側に、入りきらなければ上の段へ）。"""
+        d, gap = HOVER_DOT, 5
+        per = max(1, (img.width() - 8 + gap) // (d + gap))
+        out = []
+        for k in range(n):
+            row, col = divmod(k, per)
+            cnt = min(per, n - row * per)
+            x0 = img.center().x() - (cnt * (d + gap) - gap) // 2
+            out.append(QRect(x0 + col * (d + gap), img.bottom() - 6 - d - row * (d + gap), d, d))
+        return out
+
     def _size(self, index):
         m = index.model()
         return (m.tw, m.th) if m is not None and hasattr(m, "tw") else (THUMB_W, THUMB_H)
@@ -196,7 +232,7 @@ class ThumbnailDelegate(QStyledItemDelegate):
         tw, th = self._size(index)
         size = index.data(Qt.ItemDataRole.UserRole)
         h = size.height() if isinstance(size, QSize) else th
-        return QSize(tw + 2 * PAD, PAD_TOP + h + SHADOW + self._label_h(option) + PAD_BOTTOM)
+        return QSize(tw + 2 * PAD + self._gutter(), PAD_TOP + h + SHADOW + self._label_h(option) + PAD_BOTTOM)
 
     def paint(self, p: QPainter, option, index):
         p.save()
@@ -208,10 +244,7 @@ class ThumbnailDelegate(QStyledItemDelegate):
             c = pal.color(QPalette.ColorRole.Highlight)
             c.setAlpha(90)
             p.fillRect(r.adjusted(1, 0, -1, 0), c)
-        size: QSize = index.data(Qt.ItemDataRole.UserRole)
-        img = QRect(0, 0, size.width(), size.height())
-        img.moveTop(r.y() + PAD_TOP)
-        img.moveLeft(r.x() + (r.width() - size.width()) // 2)
+        img = self.image_rect(r, index)
         p.fillRect(img.translated(SHADOW, SHADOW), QColor(0, 0, 0, 60))
         p.fillRect(img, Qt.GlobalColor.white)
         pm = index.data(Qt.ItemDataRole.DecorationRole)
@@ -228,7 +261,44 @@ class ThumbnailDelegate(QStyledItemDelegate):
         text = option.fontMetrics.elidedText(index.data() or "", Qt.TextElideMode.ElideRight, r.width() - 4)
         p.drawText(QRect(r.x(), img.bottom() + 1 + SHADOW, r.width(), self._label_h(option)),
                    Qt.AlignmentFlag.AlignCenter, text)
+        colors = index.data(COLOR_ROLE) or ()
+        if colors:
+            if self._gutter():       # サイドバー: 絵の左に縦に並べる
+                x = img.left() - GUTTER + (GUTTER - DOT) // 2 - 1
+                draw_dots(p, x, img.top() + 2, colors, DOT, True)
+            else:                    # 一覧: 絵の左上に横に並べる
+                d = max(10, min(18, img.width() // 12))
+                draw_dots(p, img.left() + 4, img.top() + 4, colors, d, False)
+        v = self.parent()
+        if self._gutter() and getattr(v, "_hover_row", -1) == index.row():
+            self._paint_hover(p, img, index, colors)
         p.restore()
+
+    def _paint_hover(self, p: QPainter, img: QRect, index, colors):
+        pal = getattr(index.model(), "palette_colors", []) or []
+        if not pal:
+            return
+        rects = self.hover_rects(img, len(pal))
+        box = rects[0].united(rects[-1]).adjusted(-4, -4, 4, 4)
+        for r in rects[1:]:
+            box = box.united(r.adjusted(-4, -4, 4, 4))
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(QPen(QColor(0, 0, 0, 40), 1))
+        p.setBrush(QColor(255, 255, 255, 215))
+        p.drawRoundedRect(box, 6, 6)
+        p.restore()
+        hot = getattr(self.parent(), "_hover_dot", None)
+        for c, r in zip(pal, rects):
+            on = c in colors
+            draw_dot(p, r.adjusted(-1, -1, 1, 1) if hot == c else r, c, filled=on, ring=False)
+            if on:                  # 付いている色は濃い縁
+                p.save()
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                p.setPen(QPen(QColor(30, 30, 30, 160), 1.2))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(r.adjusted(-2, -2, 2, 2))
+                p.restore()
 
 
 class ThumbnailView(QListView):
@@ -239,6 +309,7 @@ class ThumbnailView(QListView):
     pdfDataDropped = Signal(bytes, int, int)   # 別のウィンドウから (PDF データ, 挿入位置, 差し替え行 or -1)
     pagesDraggedOut = Signal(list)      # 別のウィンドウへ移動されたページ（元から消す）
     zoomRequested = Signal(int)         # Ctrl+ホイール (+1 / -1)
+    colorToggled = Signal(int, str)     # (ページ, 色): マウスを乗せて出した色の丸をクリック
 
     def __init__(self, parent=None, grid: bool = False):
         super().__init__(parent)
@@ -261,7 +332,10 @@ class ThumbnailView(QListView):
             self.setMovement(QListView.Movement.Snap)   # IconMode でも自由配置にしない
             self.setSpacing(0)                          # 間隔は項目の中の余白だけ
         else:
-            self.setMinimumWidth(THUMB_W + 2 * PAD + 24)
+            self.setMinimumWidth(THUMB_W + 2 * PAD + GUTTER + 24)
+            self.setMouseTracking(True)          # マウスを乗せたら色の丸を出す
+        self._hover_row = -1
+        self._hover_dot: str | None = None
         self._drop: tuple[str, int] | None = None     # ("insert", 位置) / ("replace", 行)
         self._autoscroll = QTimer(self, interval=40)
         self._autoscroll.timeout.connect(self._do_autoscroll)
@@ -293,6 +367,48 @@ class ThumbnailView(QListView):
     def current_row(self) -> int | None:
         idx = self.currentIndex()
         return idx.row() if idx.isValid() else None
+
+    # ---------------------------------------------------------------- 色タグ（マウスを乗せて付ける）
+    def _hover_hit(self, pos) -> tuple[int, str | None]:
+        idx = self.indexAt(pos)
+        if not idx.isValid() or self.grid:
+            return -1, None
+        pal = getattr(self.model(), "palette_colors", []) or []
+        dl = self.itemDelegate()
+        img = dl.image_rect(self.visualRect(idx), idx)
+        for c, r in zip(pal, dl.hover_rects(img, len(pal))):
+            if r.adjusted(-2, -2, 2, 2).contains(pos):
+                return idx.row(), c
+        return idx.row(), None
+
+    def _set_hover(self, row: int, dot):
+        if (row, dot) == (self._hover_row, self._hover_dot):
+            return
+        old = self._hover_row
+        self._hover_row, self._hover_dot = row, dot
+        m = self.model()
+        for r in {old, row}:
+            if m is not None and 0 <= r < m.rowCount():
+                self.viewport().update(self.visualRect(m.index(r, 0)))
+
+    def mouseMoveEvent(self, e):
+        if not e.buttons():
+            self._set_hover(*self._hover_hit(e.position().toPoint()))
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._set_hover(-1, None)
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and not self.grid:
+            row, dot = self._hover_hit(e.position().toPoint())
+            if dot is not None:
+                e.accept()
+                self.colorToggled.emit(row, dot)
+                self.viewport().update()
+                return
+        super().mousePressEvent(e)
 
     def wheelEvent(self, e):
         if self.grid and e.modifiers() & Qt.KeyboardModifier.ControlModifier:

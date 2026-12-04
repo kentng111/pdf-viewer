@@ -25,7 +25,8 @@ from .forms import FormPanel
 from .outline import OutlinePanel
 from .page_views import PageDetailsView, PageGridView
 from .search import SearchBar, SearchEngine, SearchResultsPanel
-from .tag_panel import TagDialog, TagPanel
+from . import color_tags
+from .color_tags import ColorFilterBar, fill_color_menu
 from .thumbnails import ThumbnailModel, ThumbnailView
 from .viewer import PageView
 
@@ -89,16 +90,20 @@ class DocumentTab(QWidget):
         self.outline.navigate.connect(lambda page, y: self.view.navigate_to(page, y))
         self.sidebar = QTabWidget(self)
         self.sidebar.setDocumentMode(True)
-        self.sidebar.addTab(self.thumbs, "ページ")
-        # タグ（「ページ」と同じサムネイルを、タグで絞って表示）
-        self.tag_panel = TagPanel(self.thumb_model, self)
-        self.sidebar.addTab(self.tag_panel, "タグ")
-        self.tag_panel.pagesSelected.connect(lambda rows, cur: self.thumbs.select_rows(rows, cur))
-        self.tag_panel.editRequested.connect(lambda rows: self.edit_tags(rows))
-        self.tag_panel.removeRequested.connect(self.remove_tag_from)
-        self.tag_panel.renameRequested.connect(self.rename_tag)
-        self.tag_panel.deleteRequested.connect(self.delete_tag)
-        self.tag_panel.openRequested.connect(self.open_page)
+        # 「ページ」タブ = 色タグの絞り込みボタン ＋ サムネイル
+        self.color_filter = ColorFilterBar(self)
+        self.color_filter.changed.connect(self.apply_color_filter)
+        self.tag_colors: list[str] = []             # 主ウィンドウが設定（設定 tag_colors）
+        self.pages_box = QWidget(self)
+        pl = QVBoxLayout(self.pages_box)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(0)
+        pl.addWidget(self.color_filter)
+        pl.addWidget(self.thumbs, 1)
+        self.sidebar.addTab(self.pages_box, "ページ")
+        self.thumbs.colorToggled.connect(self._on_hover_color)
+        # 作り直したあと（ページ構成の変更）も絞り込みを掛け直す（QListView は隠した行を忘れる）
+        self.thumb_model.modelReset.connect(self.apply_color_filter)
         self.sidebar.addTab(self.outline, "しおり")
 
         # 検索（ビューの上の検索バー ＋ サイドバーの結果一覧）
@@ -196,7 +201,6 @@ class DocumentTab(QWidget):
         self.details.set_document(doc)
         self.view.set_document(doc)
         self.outline.set_document(doc)
-        self.tag_panel.set_document(doc)
         self.form_panel.set_document(doc)
         self._update_form_tab()
         self.annot_panel.set_document(doc)
@@ -519,7 +523,6 @@ class DocumentTab(QWidget):
         self.thumb_model.set_document(None)
         self.grid.set_document(None)
         self.details.set_document(None)
-        self.tag_panel.set_document(None)
         self.outline.set_document(None)
         self.form_panel.set_document(None)
         self.annot_panel.set_document(None)
@@ -561,7 +564,7 @@ class DocumentTab(QWidget):
         finally:
             self._syncing = False
         self.outline.rebuild()
-        self.tag_panel.refresh()
+        self._update_color_list()
         self.form_panel.refresh_values()
         self.annot_panel.refresh()
         self._each_view(lambda v: v.refresh_annots())
@@ -632,44 +635,74 @@ class DocumentTab(QWidget):
             self._after_edit(inserted, inserted[0])
             self.message.emit(f"{len(inserted)} ページを挿入しました", 4000)
 
-    # ================================================================ タグ
-    def _after_tags(self, msg: str):
-        self.tag_panel.refresh()
+    # ================================================================ 色タグ
+    def set_tag_colors(self, colors):
+        """色の一覧（設定）を受け取る。主ウィンドウが呼ぶ。"""
+        self.tag_colors = list(colors)
+        self._update_color_list()
+
+    def all_colors(self) -> list[str]:
+        """並べる色: 設定の色 ＋ この文書で使われているそのほかの色。"""
+        doc_colors = self.doc.doc_colors() if self.doc and self.doc.sources else []
+        return list(dict.fromkeys(self.tag_colors + doc_colors))
+
+    def _update_color_list(self):
+        colors = self.all_colors()
+        self.thumb_model.palette_colors = colors
+        self.color_filter.set_colors(colors)
+        self.apply_color_filter()
+
+    def apply_color_filter(self):
+        """「ページ」タブで、絞り込みに合わないページを隠す。"""
+        doc = self.doc if self.doc and self.doc.sources else None
+        rows = self.color_filter.visible_rows(doc)
+        n = self.thumb_model.rowCount()
+        for r in range(n):
+            self.thumbs.setRowHidden(r, rows is not None and r not in rows)
+
+    def _after_colors(self, msg: str):
+        self._update_color_list()
+        self.thumbs.viewport().update()
+        self.grid.list.viewport().update()
+        m = self.details.model_
+        if m.rowCount():
+            col = m.column_of("colors")
+            m.dataChanged.emit(m.index(0, col), m.index(m.rowCount() - 1, col))
         self.stateChanged.emit()
         self.message.emit(msg + "（Ctrl+Z で元に戻せます）", 4000)
 
-    def edit_tags(self, rows=None):
-        """選んだページのタグを付ける / 外す（ダイアログ）。"""
+    def toggle_color(self, rows, color: str):
+        rows = list(rows)
+        if rows and self._edit(lambda: self.doc.toggle_color(rows, color)):
+            on = all(color in self.doc.page_colors(r) for r in rows)
+            self._after_colors(f"{len(rows)} ページに色タグを付けました" if on
+                               else f"{len(rows)} ページの色タグを外しました")
+
+    def clear_colors(self, rows):
+        rows = list(rows)
+        if rows and self._edit(lambda: self.doc.clear_colors(rows)):
+            self._after_colors(f"{len(rows)} ページの色タグをすべて外しました")
+
+    def _on_hover_color(self, row: int, color: str):
+        """サムネイルにマウスを乗せて出した色の丸をクリック: そのページ（選択中のページの1つなら選択全部）。"""
+        sel = self.thumbs.selected_rows()
+        rows = sel if row in sel and len(sel) > 1 else [row]
+        self.toggle_color(rows, color)
+
+    def fill_color_menu(self, m, rows=None):
         rows = list(rows or self.target_rows())
-        if not rows:
-            return
-        pages = (f"{rows[0] + 1} ページのタグ" if len(rows) == 1 else f"{len(rows)} ページのタグ")
-        dlg = TagDialog(self, [t for t, _n in self.doc.all_tags()],
-                        [self.doc.page_tags(r) for r in rows], pages)
-        if dlg.exec() != TagDialog.DialogCode.Accepted:
-            return
-        add, remove = dlg.changes()
-        if self._edit(lambda: self.doc.edit_tags(rows, add, remove)):
-            self._after_tags(f"{len(rows)} ページのタグを変更しました")
+        fill_color_menu(m, self.all_colors(), [self.doc.page_colors(r) for r in rows],
+                        lambda c: self.toggle_color(rows, c), lambda: self.clear_colors(rows))
 
-    def remove_tag_from(self, rows, tag: str):
-        if self._edit(lambda: self.doc.remove_tags(rows, [tag])):
-            self._after_tags(f"{len(rows)} ページからタグ「{tag}」を外しました")
-
-    def rename_tag(self, tag: str):
-        new, ok = QInputDialog.getText(self, "タグの名前を変更", f"「{tag}」の新しい名前:", text=tag)
-        if ok and self._edit(lambda: self.doc.rename_tag(tag, new)):
-            self.tag_panel.refresh()
-            self.tag_panel.set_tag(" ".join(new.split()))
-            self._after_tags(f"タグ「{tag}」の名前を変更しました")
-
-    def delete_tag(self, tag: str):
-        n = len(self.doc.pages_with_tag(tag))
-        if QMessageBox.question(self, APP_NAME, f"タグ「{tag}」を {n} ページから外しますか？") \
-                != QMessageBox.StandardButton.Yes:
-            return
-        if self._edit(lambda: self.doc.delete_tag(tag)):
-            self._after_tags(f"タグ「{tag}」を削除しました")
+    def color_menu(self):
+        """Ctrl+Shift+T: 選んだページの色タグのメニューをマウスの位置に出す。"""
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        rows = self.target_rows()
+        m.addSection(f"{rows[0] + 1} ページの色タグ" if len(rows) == 1 else f"{len(rows)} ページの色タグ")
+        self.fill_color_menu(m, rows)
+        color_tags.exec_menu(m, QCursor.pos())
 
     def undo(self):
         if self.doc.undo() is not None:
@@ -839,7 +872,7 @@ class DocumentTab(QWidget):
             if tab is not None:
                 tab.linked_doc_replaced(self)
         self.outline.set_document(new)
-        self.tag_panel.set_document(new)
+        self._update_color_list()
         self.form_panel.set_document(new)
         self._update_form_tab()
         self.annot_panel.set_document(new)
@@ -952,7 +985,7 @@ class DocumentTab(QWidget):
         if dlg.exec():
             pages = dlg.pages()
             self.thumbs.select_rows(pages, pages[0])
-            self.sidebar.setCurrentWidget(self.thumbs)
+            self.sidebar.setCurrentWidget(self.pages_box)
             self.message.emit(f"{len(pages)} ページを選択しました", 3000)
 
     def replace_dialog(self):
@@ -1363,7 +1396,8 @@ class DocumentTab(QWidget):
 
     @staticmethod
     def clipboard_has_pages() -> bool:
-        return QApplication.clipboard().mimeData().hasFormat(PAGES_CLIP_MIME)
+        md = QApplication.clipboard().mimeData()       # 空のときは None のことがある
+        return bool(md is not None and md.hasFormat(PAGES_CLIP_MIME))
 
     def paste_pages(self) -> bool:
         """コピーしたページを、選んでいるページの後ろ（選択がなければ末尾）に入れる。"""

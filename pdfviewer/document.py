@@ -554,6 +554,49 @@ class PdfDocument:
         return self._change_tags(self.pages, lambda tags: tuple(t for t in tags if t != tag),
                                  f"タグ「{tag}」を削除")
 
+    # ---- 色タグ（"#RRGGBB" のタグ）
+    def page_colors(self, i: int) -> tuple:
+        """ページ i の色タグ（付けた順）。"""
+        return T.colors_of(self.page_tags(i))
+
+    def doc_colors(self) -> list[str]:
+        """この文書で使われている色（最初に出てきた順）。"""
+        seen: dict[str, None] = {}
+        for ref in self.pages:
+            for c in T.colors_of(self._tags_of(ref)):
+                seen.setdefault(c, None)
+        return list(seen)
+
+    def pages_with_colors(self, colors=None) -> list[int]:
+        """colors のどれかが付いたページ（None なら色が1つでも付いたページ）。"""
+        want = None if colors is None else {T.norm_color(c) for c in colors}
+        out = []
+        for i, ref in enumerate(self.pages):
+            have = T.colors_of(self._tags_of(ref))
+            if have and (want is None or want.intersection(have)):
+                out.append(i)
+        return out
+
+    def toggle_color(self, indices, color: str) -> bool:
+        """選んだページに色を付ける。全部に付いていれば外す。"""
+        c = T.norm_color(color)
+        if not c:
+            return False
+        idx = self._check(indices)
+        if all(c in self.page_tags(i) for i in idx):
+            return self._change_tags([self.pages[i] for i in idx],
+                                     lambda old: tuple(t for t in old if t != c),
+                                     f"{len(idx)} ページの色タグを外す")
+        return self._change_tags([self.pages[i] for i in idx], lambda old: old + (c,),
+                                 f"{len(idx)} ページに色タグを付ける")
+
+    def clear_colors(self, indices) -> bool:
+        """選んだページの色タグを全部外す（文字のタグは残す）。"""
+        idx = self._check(indices)
+        return self._change_tags([self.pages[i] for i in idx],
+                                 lambda old: tuple(t for t in old if not T.is_color(t)),
+                                 f"{len(idx)} ページの色タグをすべて外す")
+
     def _write_tags(self, refs: list[PageRef], out: fitz.Document) -> None:
         """タグを書き出すページに書く（ページのコピーでは引き継がれないため）。"""
         for k, ref in enumerate(refs):

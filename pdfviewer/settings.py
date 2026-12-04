@@ -82,6 +82,7 @@ DEFAULTS: dict = {
     "session": {},                # {"files": [...], "current": パス}
     "auto_reload": True,
     "sidebar_tab": 0,             # 0=ページ 1=しおり（v0.23 まで。いまは sidebar_page を使う）
+    "tag_colors": ["#E53935", "#FB8C00", "#43A047", "#1E88E5", "#8E24AA"],   # 色タグの色（赤・オレンジ・緑・青・紫＋追加した色）
     "sidebar_page": "",           # 最後に開いていたサイドバーのタブの名前（ページ・タグ・しおり…）
     "geometry": "",
     "window_state": "",

@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import (QAbstractTableModel, QByteArray, QModelIndex, QSortFilterProxyModel,
+from PySide6.QtCore import (QAbstractTableModel, QByteArray, QModelIndex, QSize, QSortFilterProxyModel,
                             Qt, Signal)
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QMenu,
                                QSlider, QTableView, QVBoxLayout, QWidget)
 
+from .color_tags import dots_pixmap
 from .document import PdfDocument
 from .elided import ElidedLabel
 from .thumbnails import GRID_MAX, GRID_MIN, ThumbnailModel, ThumbnailView
@@ -96,6 +98,7 @@ class PageGridView(QWidget):
 # (キー, 見出し, 既定で表示するか, 右寄せ)
 COLUMNS = [
     ("page", "ページ", True, True),
+    ("colors", "色", True, False),
     ("label", "ラベル", True, False),
     ("size", "サイズ (mm)", True, False),
     ("paper", "用紙", True, False),
@@ -133,6 +136,10 @@ class PageDetailsModel(QAbstractTableModel):
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() or not self.doc else self.doc.page_count
 
+    @staticmethod
+    def column_of(key: str) -> int:
+        return next(c for c, col in enumerate(COLUMNS) if col[0] == key)
+
     def columnCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(COLUMNS)
 
@@ -145,6 +152,9 @@ class PageDetailsModel(QAbstractTableModel):
         """(表示する文字, 並べ替え用の値)"""
         if key == "page":
             return str(row + 1), row
+        if key == "colors":     # 並べ替えは色の組み合わせ（付いていないページは最後）
+            cs = self.doc.page_colors(row)
+            return "", ("~" if not cs else ",".join(cs))
         d = self.doc.page_details(row)
         w, h = d["width"], d["height"]
         if key == "label":
@@ -177,6 +187,15 @@ class PageDetailsModel(QAbstractTableModel):
             return self._value(index.row(), key)[0]
         if role == Qt.ItemDataRole.UserRole:
             return self._value(index.row(), key)[1]
+        if role == Qt.ItemDataRole.DecorationRole and key == "colors":
+            cs = self.doc.page_colors(index.row())
+            if not cs:
+                return None
+            pm = dots_pixmap(cs)
+            icon = QIcon()                    # 選択中の行でも色を変えずに出す
+            for mode in (QIcon.Mode.Normal, QIcon.Mode.Selected, QIcon.Mode.Active):
+                icon.addPixmap(pm, mode)
+            return icon
         if role == Qt.ItemDataRole.TextAlignmentRole:
             right = COLUMNS[index.column()][3]
             return int((Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft)
@@ -206,6 +225,7 @@ class PageDetailsView(QTableView):
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setAlternatingRowColors(True)
         self.setWordWrap(False)
+        self.setIconSize(QSize(120, 14))           # 「色」の列の丸（縮めずに出す）
         self.verticalHeader().hide()
         self.verticalHeader().setDefaultSectionSize(24)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -225,7 +245,7 @@ class PageDetailsView(QTableView):
 
     def _apply_defaults(self):
         hh = self.horizontalHeader()
-        widths = {"page": 60, "label": 60, "size": 100, "paper": 70, "orient": 60, "rotation": 50,
+        widths = {"page": 60, "colors": 56, "label": 60, "size": 100, "paper": 70, "orient": 60, "rotation": 50,
                   "chars": 70, "first_line": 260, "source": 160}
         for c, (key, _t, shown, _r) in enumerate(COLUMNS):
             hh.moveSection(hh.visualIndex(c), c)

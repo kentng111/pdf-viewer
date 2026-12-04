@@ -42,10 +42,16 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
 - v0.24.0: **ページのタグ**。保存先はページの `/PieceInfo/PDF1/Private/Tags`（JSON 配列・ASCII エスケープ、`page_tags.py`）。
   `insert_pdf` では引き継がれないので `build()` の `_write_tags` で毎回書く。モデルは `PdfDocument.tags`
   = 変えたページだけ `(src, index) -> タプル`（状態の 7 番目。複製したページは同じキーなのでタグも共有＝注釈と同じ）。
-  サイドバーの「タグ」= `tag_panel.TagPanel`（`thumb_model` を `TagFilterModel` で絞る。選ぶと `thumbs.select_rows`）。
   サイドバーのタブは**名前で**記録（設定 `sidebar_page`、`MainWindow._restore_sidebar_page`。旧 `sidebar_tab` の番号も読む）。
-  テスト test_page_tags・gui39（終わりは `sys.exit`）。**実機の右クリック・見た目は未確認**
   v0.24.1: タブを閉じるときは `close_document` で表示・一覧・検索を文書から切り離してから閉じる（待っていた描画が閉じた文書を読んで IndexError になっていた）
+- v0.25.0: **色タグ**（文字のタグの画面と「タグ」タブは廃止。文字のタグはファイルには残す）。色タグ = "#RRGGBB" のタグ。
+  色の一覧は設定 `tag_colors`（全文書共通。`MainWindow._set_tag_colors` → 各タブの `set_tag_colors`）。並べるのは設定の色＋文書で使っている色。
+  「ページ」タブ = `tab.pages_box`（`color_tags.ColorFilterBar` ＋ `thumbs`）。絞り込みは `thumbs.setRowHidden`（`apply_color_filter`。
+  モデルを作り直すと QListView は隠した行を忘れるので `thumb_model.modelReset` で掛け直す）。
+  サムネイル: `ThumbnailDelegate.image_rect / hover_rects`（描画と当たり判定で共通）、サイドバーだけ左に `GUTTER`、マウスを乗せると色の丸
+  （`ThumbnailView._hover_row`・`colorToggled`）。詳細ビューの列 "colors"（DecorationRole に丸の絵）。
+  メニューは `color_tags.exec_menu` を通す（**PySide6 は `QMenu.exec` をテストで差し替えられない**ので、これを差し替える）。
+  テスト test_page_tags・gui39_color_tags。**実機のマウスを乗せたときの見た目・クリックは未確認**
 
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
