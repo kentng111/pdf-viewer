@@ -23,7 +23,7 @@ from .palette import CommandPalette
 from .shortcut_dialog import FIXED_KEYS, ShortcutDialog, display_label
 from .stamp_dialog import StampDialog
 from .dialogs import MergeDialog
-from .document import EditError, PasswordRequired, PdfDocument, is_image
+from .document import IMAGE_EXTS, EditError, PasswordRequired, PdfDocument, is_image
 from .thumbnails import MIME as THUMB_MIME, ThumbnailView
 from .document_tab import DocumentTab, ask_password
 from .presentation import PresentationWindow, PresenterView
@@ -2484,7 +2484,10 @@ class MainWindow(QMainWindow):
         start = os.path.dirname(tab.path) if tab and tab.path else ""
         if not start and self.settings.recent_files():
             start = os.path.dirname(self.settings.recent_files()[0])
-        files, _ = QFileDialog.getOpenFileNames(self, "PDF を開く", start, "PDF (*.pdf);;すべてのファイル (*)")
+        imgs = " ".join("*" + e for e in IMAGE_EXTS)
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "PDF を開く", start,
+            f"PDF と画像 (*.pdf {imgs});;PDF (*.pdf);;画像 ({imgs});;すべてのファイル (*)")
         if files:
             self.open_files(files)
 
@@ -2504,6 +2507,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"ファイルが見つかりません。\n{path}")
             self._remove_recent(path)
             return False
+        if is_image(path):
+            return self._open_image(path)
         try:
             doc = ask_password(self, lambda pw: PdfDocument.open(path, pw), path)
         except (EditError, OSError) as e:
@@ -2521,6 +2526,25 @@ class MainWindow(QMainWindow):
         self.settings.save()
         self._refresh_recent()
         self._update_ui()
+        return True
+
+    def _open_image(self, path: str) -> bool:
+        """画像1枚を、画像の大きさのままの1ページの新しい（未保存の）PDF として開く。"""
+        for t in self.all_tabs():   # 同じ画像から作って未保存のタブがあればそれを出す
+            if not t.doc.path and t.doc.suggested_path and \
+                    os.path.normcase(t.doc.suggested_path) == os.path.normcase(os.path.splitext(path)[0] + ".pdf"):
+                self.tabs.setCurrentWidget(t)
+                return True
+        try:
+            doc = PdfDocument.from_images([path], "image")
+        except (EditError, OSError) as e:
+            QMessageBox.warning(self, APP_NAME, f"画像を開けませんでした。\n{e}")
+            return False
+        doc.suggested_path = os.path.splitext(path)[0] + ".pdf"
+        tab = self._add_tab(doc)
+        self._apply_initial_view(tab)
+        self._update_ui()
+        self.statusBar().showMessage("画像から新しい PDF を作りました（未保存）。Ctrl+S で保存できます", 8000)
         return True
 
     def _apply_initial_view(self, tab: DocumentTab):

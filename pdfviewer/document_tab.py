@@ -495,7 +495,8 @@ class DocumentTab(QWidget):
         return self.doc.path
 
     def title(self) -> str:
-        name = os.path.basename(self.doc.path) if self.doc.path else "無題"
+        p = self.doc.path or self.doc.suggested_path
+        name = os.path.basename(p) if p else "無題"
         return name + ("*" if self.doc.is_modified else "")
 
     def set_sidebar(self, visible: bool, width: int | None = None):
@@ -762,7 +763,8 @@ class DocumentTab(QWidget):
         return True
 
     def save_as(self) -> bool:
-        path, _ = QFileDialog.getSaveFileName(self, "名前を付けて保存", self.doc.path or "", "PDF (*.pdf)")
+        path, _ = QFileDialog.getSaveFileName(self, "名前を付けて保存",
+                                              self.doc.path or self.doc.suggested_path or "", "PDF (*.pdf)")
         if not path:
             return False
         same = self.doc.path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(self.doc.path)

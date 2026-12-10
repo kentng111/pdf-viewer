@@ -123,6 +123,10 @@ def load_pdf(path: str, password: str | None = None) -> fitz.Document:
     """PDF をメモリに読み込んで開く（ファイルをロックしないので上書き保存できる）。"""
     with open(path, "rb") as f:
         data = f.read()
+    # PDF の印がないもの（画像など）を MuPDF に渡すと「修復」されて中身のないページができ、
+    # そのページを触るとアプリごと落ちる（access violation）。開く前に断る。
+    if b"%PDF" not in data[:1024]:
+        raise EditError(f"PDF ではありません: {os.path.basename(path)}")
     try:
         doc = fitz.open(stream=data, filetype="pdf")
     except Exception as e:  # 壊れたファイルなど
@@ -173,6 +177,8 @@ class PdfDocument:
         self._listeners: list[Callable[[], None]] = []
         # 別の文書から入れたページの元の場所: (ソース番号, ソース内ページ) -> (ファイル名, ページ番号 1始まり)
         self.origins: dict[tuple[int, int], tuple[str, int]] = {}
+        # 未保存の文書の仮の名前（画像から開いたとき: 画像と同じ場所の「名前.pdf」）。タブ名と保存先の初期値に使う
+        self.suggested_path: str | None = None
         self._size_cache: dict[tuple[int, int], tuple[float, float]] = {}
         self._link_cache: dict[tuple[int, int], list[dict]] = {}
         self._label_cache: dict[tuple[int, int], str] = {}

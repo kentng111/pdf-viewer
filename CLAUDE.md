@@ -55,6 +55,10 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
 
 - v0.25.1: **選択枠 = 線の中心**（Illustrator と同じ）。`page_annots` の `box`（図形の範囲）と `pad`（box → 注釈の位置の差。四角・円は /RD、ペンは点の範囲）。viewer の枠・つまみ・回すつまみは `_box_rect`、大きさを変えたら新しい枠 + pad を送る。テスト test_annot_box・gui40
 
+- v0.25.2: **画像を開くと落ちていた**のを修正。MuPDF は画像を `filetype="pdf"` で渡すと「修復」して中身のないページを作り、
+  その xref に触ると access violation（Python で捕まえられない）。→ `load_pdf` は先頭 1KB に `%PDF` がなければ `EditError`。
+  `open_file` は画像なら `_open_image`（`from_images([p], "image")`、未保存。`doc.suggested_path` = 画像の場所の .pdf をタブ名・保存先の初期値に）。テスト gui41
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布
