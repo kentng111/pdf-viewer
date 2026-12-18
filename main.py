@@ -83,6 +83,7 @@ def main() -> int:
     win.primary = not new_window
     server = InstanceServer(app, primary=win.primary)   # どのウィンドウもファイルを受け取れる
     server.filesReceived.connect(win.receive_files)
+    server.has_file = win.has_open_file    # ほかの起動から「このファイルを開いているか」を答える
     opts = option_values(sys.argv[1:])
     if "pos" in opts:            # タブをウィンドウの外へドラッグして開いたとき: 離した場所に出す
         try:

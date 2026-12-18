@@ -11,6 +11,7 @@ import getpass
 import hashlib
 import json
 import os
+import time
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -55,10 +56,59 @@ def send_to_running(files: list[str]) -> bool:
     return _send(_server_name(), files)
 
 
+def _ask_open(name: str, files: list[str]) -> list[bool] | None:
+    """name のプロセスに、files をそれぞれ開いているか尋ねる。答えがなければ None。"""
+    sock = QLocalSocket()
+    sock.connectToServer(name)
+    if not sock.waitForConnected(400):
+        return None
+    sock.write(b"?" + json.dumps(files).encode("utf-8") + b"\n")
+    sock.flush()
+    buf = bytearray()
+    end = time.monotonic() + 1.5
+    while b"\n" not in buf and time.monotonic() < end:
+        if not sock.waitForReadyRead(300) and sock.state() != QLocalSocket.LocalSocketState.ConnectedState:
+            break
+        buf.extend(bytes(sock.readAll()))
+    sock.disconnectFromServer()
+    try:
+        ans = json.loads(bytes(buf).split(b"\n", 1)[0].decode("utf-8"))
+    except ValueError:
+        return None
+    if isinstance(ans, list) and len(ans) == len(files):
+        return [bool(a) for a in ans]
+    return None
+
+
+def _send_to_holders(files: list[str]) -> list[str]:
+    """ほかのウィンドウですでに開いているファイルは、そのウィンドウへ渡す（デスクトップを問わない）。
+    開いている内容（保存していない編集を含む）を優先するため。渡せなかった残りを返す。"""
+    if not files:
+        return files
+    pids = vdesktop.app_window_pids(current_only=False)
+    rest = list(files)
+    for pid in pids or []:
+        if not rest:
+            break
+        held = _ask_open(_server_name(pid), rest)
+        if not held or not any(held):
+            continue
+        mine = [f for f, h in zip(rest, held) if h]
+        if _send(_server_name(pid), mine):
+            rest = [f for f, h in zip(rest, held) if not h]
+    return rest
+
+
 def route_files(files: list[str]) -> str:
     """起動したときのファイルの行き先を決める。
     SENT = 既存のウィンドウに渡した（このプロセスは終わる）/ NEW_WINDOW = 新しいウィンドウとして開く /
-    PRIMARY = ほかに起動していない（最初のウィンドウとして開く）。"""
+    PRIMARY = ほかに起動していない（最初のウィンドウとして開く）。
+    すでにほかのウィンドウで開いているファイルはそこへ渡し、files から取り除く（files を書き換える）。"""
+    if files:
+        rest = _send_to_holders(files)
+        if not rest:
+            return SENT
+        files[:] = rest
     pids = vdesktop.app_window_pids(current_only=True)
     if pids is None:          # 仮想デスクトップを調べられない: これまでどおり最初のウィンドウへ
         return SENT if send_to_running(files) else PRIMARY
@@ -75,6 +125,7 @@ class InstanceServer(QObject):
 
     def __init__(self, parent=None, primary: bool = True):
         super().__init__(parent)
+        self.has_file = lambda path: False   # このプロセスでそのファイルを開いているか（MainWindow が差し替える）
         self._servers = []
         names = [_server_name(os.getpid())] + ([_server_name()] if primary else [])
         for name in names:
@@ -89,13 +140,31 @@ class InstanceServer(QObject):
         while server.hasPendingConnections():
             sock = server.nextPendingConnection()
             buf = bytearray()
-            sock.readyRead.connect(lambda s=sock, b=buf: b.extend(bytes(s.readAll())))
+            sock.readyRead.connect(lambda s=sock, b=buf: self._read(s, b))
             sock.disconnected.connect(lambda s=sock, b=buf: self._finish(s, b))
+            if sock.bytesAvailable():     # つなぐ前に届いていた分
+                self._read(sock, buf)
+
+    def _read(self, sock: QLocalSocket, buf: bytearray):
+        buf.extend(bytes(sock.readAll()))
+        if buf.startswith(b"?") and b"\n" in buf:     # 「このファイルを開いているか」の問い合わせ
+            try:
+                files = json.loads(bytes(buf[1:]).split(b"\n", 1)[0].decode("utf-8"))
+            except ValueError:
+                files = []
+            ans = []
+            for f in files if isinstance(files, list) else []:
+                try:
+                    ans.append(bool(isinstance(f, str) and self.has_file(f)))
+                except Exception:
+                    ans.append(False)
+            sock.write(json.dumps(ans).encode("utf-8") + b"\n")
+            sock.flush()
 
     def _finish(self, sock: QLocalSocket, buf: bytearray):
         buf.extend(bytes(sock.readAll()))
         sock.deleteLater()
-        if not buf:           # 起動しているかの確認だけ（何もしない）
+        if not buf or buf.startswith(b"?"):   # 起動の確認・問い合わせだけ（何も開かない）
             return
         try:
             files = json.loads(buf.decode("utf-8"))

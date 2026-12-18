@@ -83,6 +83,15 @@ SWATCHES = [("黄", (1.0, 0.92, 0.23)), ("緑", (0.3, 0.8, 0.3)), ("水色", (0.
             ("青", (0.1, 0.3, 0.9)), ("黒", (0.0, 0.0, 0.0))]
 
 
+def _same_file_key(path: str) -> str:
+    """同じファイルかを比べるための形（大文字小文字・短い名前・リンクの違いをならす）。"""
+    try:
+        p = os.path.realpath(path)
+    except (OSError, ValueError):
+        p = os.path.abspath(path)
+    return os.path.normcase(p)
+
+
 class MainWindow(QMainWindow):
     _update_found = Signal(str)       # 起動時の確認で新しい版が見つかった（別スレッドから）
 
@@ -1231,11 +1240,15 @@ class MainWindow(QMainWindow):
                 if isinstance(w, DocumentTab)]
 
     def _find_tab(self, path: str) -> DocumentTab | None:
-        key = os.path.normcase(os.path.abspath(path))
+        key = _same_file_key(path)
         for tab in self.all_tabs():
-            if tab.path and os.path.normcase(tab.path) == key:
+            if tab.path and _same_file_key(tab.path) == key:
                 return tab
         return None
+
+    def has_open_file(self, path: str) -> bool:
+        """このウィンドウのタブでそのファイルを開いているか（ほかの起動からの問い合わせ用）。"""
+        return self._find_tab(path) is not None
 
     def close_other_tabs(self, keep: DocumentTab):
         for t in list(self.all_tabs()):
@@ -2500,8 +2513,11 @@ class MainWindow(QMainWindow):
     def open_file(self, path: str) -> bool:
         path = os.path.abspath(path)
         existing = self._find_tab(path)
-        if existing:
+        if existing:    # 開き直しても読み込み直さない（保存していない編集を残す）
             self.tabs.setCurrentWidget(existing)
+            if existing.doc.is_modified:
+                self.statusBar().showMessage(
+                    "このファイルはすでに開いています。保存していない編集があるので、開いている内容をそのまま表示しています", 8000)
             return True
         if not os.path.exists(path):
             QMessageBox.warning(self, APP_NAME, f"ファイルが見つかりません。\n{path}")

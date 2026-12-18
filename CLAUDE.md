@@ -59,6 +59,10 @@ PDF1: SumatraPDF の代わりに使う、Windows 11 用の個人用 PDF ビュ�
   その xref に触ると access violation（Python で捕まえられない）。→ `load_pdf` は先頭 1KB に `%PDF` がなければ `EditError`。
   `open_file` は画像なら `_open_image`（`from_images([p], "image")`、未保存。`doc.suggested_path` = 画像の場所の .pdf をタブ名・保存先の初期値に）。テスト gui41
 
+- v0.25.3: **開き直しは開いている内容を優先**。`route_files` は先に `_send_to_holders`（全デスクトップの窓に `_ask_open` = `?["パス"]\n` を送り、
+  `InstanceServer.has_file` = `MainWindow.has_open_file` が `[true/false]\n` で答える）→ 開いている窓へ渡し、残りを `files` に書き戻す。
+  `_find_tab` は `_same_file_key`（realpath + normcase）。テスト gui42。**実機で別デスクトップの窓へ切り替わる様子は未確認**
+
 過去の状況は `docs/history.md` を参照（必要なときだけ読む）。
 
 ## 配布
